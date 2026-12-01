@@ -2,7 +2,7 @@
 
 本文是 **播放调参顺序与取舍**，不是新的控制律。行为以代码和测试为准；默认值/上限以
 [configuration.md](configuration.md) 为唯一权威来源，公式与语义见
-[client_playback.md](client_playback.md)，诊断字段见 [diagnostics.md](diagnostics.md)。 本文与上述文档冲突时，以代码和
+[client_playback.md](client_playback.md)，诊断字段见 [diagnostics.md](diagnostics.md)。本文与上述文档冲突时，以代码和
 `configuration.md` 为准。
 
 当前默认：`capacity=110ms`，`startup target=11ms`，`floor target=0ms（off）`，
@@ -22,7 +22,7 @@ actual latency  约 T + 输出侧固定成本（WASAPI clean 段实测约 +17ms�
 - **capacity 不是延迟**；它只是上限。
 - LAN/5G clean 的 T 很低，capacity 增大不会自动抬高 T。
 - 2.4G 的问题是 stall 深度超过 T_max，所以需要更大 capacity。
-- stall cap 是 target 抖动项的上限，不是容量；stall 事件触发阈值是独立的时间量， 也不是容量。
+- stall cap 是 target 抖动项的上限，不是容量；stall 事件触发阈值是独立的时间量，也不是容量。
 
 ## 2. 调参顺序
 
@@ -32,7 +32,7 @@ actual latency  约 T + 输出侧固定成本（WASAPI clean 段实测约 +17ms�
 4. 选 stall 事件触发阈值：要高于 clean 段最大 stall。
 5. startup target：只影响起步，不影响稳态。
 6. （可选）floor target：仅在需要固定最低延迟时使用（默认 off），必须 `< T_max`。
-7. （可选，A/B）fixed target：把 T 钉死成常量、关闭自适应评估，必须 `< T_max`， 且不能与 floor target 同时给。
+7. （可选，A/B）fixed target：把 T 钉死成常量、关闭自适应评估，必须 `< T_max`，且不能与 floor target 同时给。
 8. endpoint padding：只影响输出 headline，不要为了稳定性乱降。
 
 **一次只改一个参数，每次 2–4 分钟，不切歌。**
@@ -74,8 +74,8 @@ auto 取值：
 
 这意味着：
 
-- auto 的 15ms 地板不是随便定的：2ms 槽上 5 个包周期只有 10ms，而一次正常采集块 的串间空档约 7–11ms；没有地板会把稳态发送误判成断流。显式值
-  `>0` **不套**这个 地板（`10` 就是 10ms），但会与采集块成串间隔重叠，启动期打一次
+- auto 的 15ms 地板不是随便定的：2ms 槽上 5 个包周期只有 10ms，而一次正常采集块的串间空档约 7–11ms；没有地板会把稳态发送误判成断流。显式值
+  `>0` **不套**这个地板（`10` 就是 10ms），但会与采集块成串间隔重叠，启动期打一次
   `event=client.stall_gate_below_floor`；除非做 A/B，不建议低于 15ms。
 - 2.4G PCM10 的 auto 门是 50ms，35–50ms 延迟可能 **不算 stall**，只进 tail/arrival；
 - stall 事件触发的 30ms 阈值与 stall 检测阈值独立；
@@ -101,24 +101,24 @@ auto 取值：
 
 `--floor-target-ms <ms>` 是 **手工硬下限**，默认 `0` = 关闭（生产默认无行为变化）。
 
-- **仅 u64 exact-media 生产路径**；u16 legacy 是冻结路径，完全忽略本项（配置 >0 时在 确认 u16 会话后只打一次
+- **仅 u64 exact-media 生产路径**；u16 legacy 是冻结路径，完全忽略本项（配置 >0 时在确认 u16 会话后只打一次
   `event=playout.floor_target_ignored`，不拒绝该选项）。
 - `>0` 时 u64 每次 target 评估取 `effective_floor = max(几何地板, 漂移地板, 本值)`，并且 u64 起步/prefill/reset 的 target
   也抬到本值——不会先低深度开播再等第一次评估补抬。
-- 它是“手动延迟地板”， **不是自动 profile**：会持续抬高稳态延迟，不随链路自适应。 不是 `--startup-target-ms`
+- 它是“手动延迟地板”， **不是自动 profile**：会持续抬高稳态延迟，不随链路自适应。不是 `--startup-target-ms`
   的替代（后者只影响起步，不是运行期硬下限）。
-- **不**影响 drift 估计/drift 地板诊断/FF、 **不**改速率执行器、 **不**新增评估节拍 （仍是 5s 网格 + stall 事件触发）、
+- **不**影响 drift 估计/drift 地板诊断/FF、 **不**改速率执行器、 **不**新增评估节拍（仍是 5s 网格 + stall 事件触发）、
   **不**改 clean/fall/reserve/C2/stall cap/high_water。
 - 必须严格小于 `T_max = capacity − 20ms headroom`（默认 110ms 容量 ⇒ 90ms）。
-  `>= T_max` 在启动/连接时明确报错拒绝， **绝不静默钳制**；负值/非有限值拒绝。 该约束只作用于 u64 路径。
-- 适用场景：已经知道某条 u64 链路需要固定最低延迟余量、又不希望把它做成自动策略； 正常调参优先用 capacity/stall
+  `>= T_max` 在启动/连接时明确报错拒绝， **绝不静默钳制**；负值/非有限值拒绝。该约束只作用于 u64 路径。
+- 适用场景：已经知道某条 u64 链路需要固定最低延迟余量、又不希望把它做成自动策略；正常调参优先用 capacity/stall
   cap，不要默认打开它。
-- 例：`--floor-target-ms 20` 表示 u64 target 永不低于 20ms；clean 链路上 T 会 稳定保持在 20ms（不再回落到 drift floor 的
+- 例：`--floor-target-ms 20` 表示 u64 target 永不低于 20ms；clean 链路上 T 会稳定保持在 20ms（不再回落到 drift floor 的
   18ms），burst 时仍可被抖动项抬高。
 
 ### fixed target（高级 opt-in，A/B 基线）
 
-`--fixed-target-ms <ms>` 把 T 钉成一个 **毫秒常量**，默认 `0` = 自适应（不改变 任何基线行为）。`>0` 时：
+`--fixed-target-ms <ms>` 把 T 钉成一个 **毫秒常量**，默认 `0` = 自适应（不改变任何基线行为）。`>0` 时：
 
 - 关闭整个自适应评估：5s 网格、stall 事件触发、涨/跌票、reserve、漂移地板都不运行；
 - 起步/prefill/reset target = `slots_for_ms_ceil(fixed_ms)` 槽，只受结构容量
@@ -139,16 +139,16 @@ auto 取值：
 |   10ms（Opus 默认） |        40ms | `--fixed-target-ms 40`            |
 |                20ms |        80ms | `--fixed-target-ms 80`            |
 
-GUI 的 `settings_version=1` 只写毫秒固定目标；CLI 与 C API v1 也只有毫秒口径。 做"自适应到底有没有用"的 A/B 时，建议选与当前
+GUI 的 `settings_version=1` 只写毫秒固定目标；CLI 与 C API v1 也只有毫秒口径。做"自适应到底有没有用"的 A/B 时，建议选与当前
 clean T 接近的固定值，否则差异会混入延迟档位变化。
 
 ### stall 门（`--stall-threshold-ms`）
 
 - 默认 `-1` = auto（`max(5 × ptime, 15ms)`），与旧默认逐位一致，不要随手改；
 - `0` 只用于 A/B“stall 剔除到底有没有用”（所有间隙进 J，回到裸 RFC 3550）；
-- 精确 `>0` 只在明确知道该链路的物理到达间隙时使用；`10` 这类低于 15ms 的值 会按原值生效，但会与正常采集块成串间隔重叠，启动期有
+- 精确 `>0` 只在明确知道该链路的物理到达间隙时使用；`10` 这类低于 15ms 的值会按原值生效，但会与正常采集块成串间隔重叠，启动期有
   `event=client.stall_gate_below_floor` 警告，稳态发送可能被误判成 stall；
-- C API 只暴露毫秒门；GUI 已改用毫秒门，CLI 没有包周期入口。Core 仅接受解析后的 毫秒值，不再保留包周期兼容字段。
+- C API 只暴露毫秒门；GUI 已改用毫秒门，CLI 没有包周期入口。Core 仅接受解析后的毫秒值，不再保留包周期兼容字段。
 
 ### stall cap
 
@@ -169,14 +169,14 @@ clean T 接近的固定值，否则差异会混入延迟档位变化。
 ### endpoint padding
 
 - 只影响输出 headline，不影响 target；
-- 默认 1.5（`--endpoint-padding-periods`）；降到 1.0 只有约 3.5ms 收益， 且零 endpoint 余量；
+- 默认 1.5（`--endpoint-padding-periods`）；降到 1.0 只有约 3.5ms 收益，且零 endpoint 余量；
 - 不为稳定性调 padding。
 
 ### rate control / conceal / high_water
 
 - 保持默认；
 - 不要为了 2.4G 关闭 high_water；
-- 不要用更大缓冲去“修复”采集侧源断档；那只会抬高延迟，不恢复样本 （见 [known_issues.md](known_issues.md) 第 2 项）。
+- 不要用更大缓冲去“修复”采集侧源断档；那只会抬高延迟，不恢复样本（见 [known_issues.md](known_issues.md) 第 2 项）。
 
 ## 6. 怎么看日志决定下一步
 
@@ -232,9 +232,9 @@ clean T 接近的固定值，否则差异会混入延迟档位变化。
 - 不要做弹性容量（当前收益不足）；
 - 不要给事件触发加一次性锁；
 - 不要改 clean/fall/high_water/floor；
-- 不要把 `--floor-target-ms` 当自动 profile 或默认打开；它只服务 u64“必须固定 最低延迟”的高级场景，会永久抬高延迟；u16
+- 不要把 `--floor-target-ms` 当自动 profile 或默认打开；它只服务 u64“必须固定最低延迟”的高级场景，会永久抬高延迟；u16
   冻结路径配置它不会生效（只有一次性诊断）；
-- 不要把 `--fixed-target-ms` 当产品档位：它关闭全部自适应评估，只用于 A/B 基线； 与 floor target 同时给会被拒绝；
+- 不要把 `--fixed-target-ms` 当产品档位：它关闭全部自适应评估，只用于 A/B 基线；与 floor target 同时给会被拒绝；
 - 不要用 per-packet 高分位替换 tail；
 - 不要把 2.4G 的 drop 追到 0；
 - 不要用加大缓冲去修采集侧源断档。

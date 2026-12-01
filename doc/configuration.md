@@ -1,21 +1,21 @@
 # Aqua 配置
 
-本文是 **默认值、上限与固定值的唯一速查表**。每一项都给出定义位置；其他文档只引用 本表，不复制第二份数值。行为以当前代码为准，设计稿与旧文档只用于解释取舍。
+本文是 **默认值、上限与固定值的唯一速查表**。每一项都给出定义位置；其他文档只引用本表，不复制第二份数值。行为以当前代码为准，设计稿与旧文档只用于解释取舍。
 
 约定：
 
 - **默认值**指编译进二进制的值；CLI / C API 可以覆盖。
 - `F` = 每个音频包承载的采样帧数（`frame_count`），也是播放窗口一槽的帧数。
-- `packet_ms = 1000 × F / sample_rate`；同一个“槽”在不同 codec/ptime 下不是同一个 毫秒数，所以容量/下限的权威输入是
+- `packet_ms = 1000 × F / sample_rate`；同一个“槽”在不同 codec/ptime 下不是同一个毫秒数，所以容量/下限的权威输入是
   **毫秒**，槽只在构造期换算。
-- 三层单位：控制/媒体精确量用 **帧**（u64），策略时间常数用 **毫秒**，存储/窗口索引 用 **槽**。不要把毫秒存成控制状态，也不要把槽写进跨
+- 三层单位：控制/媒体精确量用 **帧**（u64），策略时间常数用 **毫秒**，存储/窗口索引用 **槽**。不要把毫秒存成控制状态，也不要把槽写进跨
   ptime 的策略公式。
 
 ## 1. 会话几何与音频格式
 
 ### 1.1 会话格式
 
-一个会话只有一套 PCM 格式（编码/声道/采样率），在 `start()` 前解析一次，会话内 不可变。服务端只维护一个 `effective_format_`
+一个会话只有一套 PCM 格式（编码/声道/采样率），在 `start()` 前解析一次，会话内不可变。服务端只维护一个 `effective_format_`
 与一个 `AudioBlockRing`。
 
 | 项                       | 默认 / 限制                                              | 定义位置                                                                           |
@@ -35,7 +35,7 @@
 F 的决策优先级： **显式 `--audio-packet-frames` > `--default-codec` 对应的
 `--default-pcm-packet-duration-ms` / `--default-opus-packet-duration-ms` > codec 产品默认**。
 `--audio-packet-frames` 只覆盖 **会话** F；只请求某 codec 而不指定时长的客户端按该 codec 的默认时长成流。 F 由
-`sample_rate × duration` 向下取整， 实际时长以握手回传的 `packet_us` 为准（例如 44.1kHz 的 2ms 落在 88 帧 = 1.995ms）。
+`sample_rate × duration` 向下取整，实际时长以握手回传的 `packet_us` 为准（例如 44.1kHz 的 2ms 落在 88 帧 = 1.995ms）。
 `ServerRuntimeConfig.format` 是服务端唯一采集格式入口；
 `capture.format` 必须保持 `nullopt`，重复配置会被明确拒绝。
 
@@ -45,14 +45,14 @@ F 的决策优先级： **显式 `--audio-packet-frames` > `--default-codec` 对
 | Opus  |   5.0 ms | **仅** 2.5 / 5 / 10 / 20 ms（48kHz 下 120/240/480/960 帧）     | **固定 48kHz**、1–2 声道            | 仅 s16 / f32 输入输出 | 40/60ms 是编码器能力，不在产品菜单 |
 
 启动期会先构造每个 **被允许** codec 的默认流（codec + 会话采样率/声道/编码 + 该 codec 的默认打包时长），并用
-`validate_stream_key` 统一校验其可表达性；默认流与逐流 协商共用同一套包时长上下界，不再各自维护第二份规则。 主 codec（
-`--default-codec`）的默认流不可表达时拒绝启动 （
-`event=server.config_rejected reason=default_packet_duration_not_expressible`）； 次级 codec 不可表达时只关闭该 codec
-的连接能力并告警 （`event=server.codec_connection_disabled`），服务仍用主 codec 启动。典型例子是 44.1kHz 会话上的 Opus：Opus
+`validate_stream_key` 统一校验其可表达性；默认流与逐流协商共用同一套包时长上下界，不再各自维护第二份规则。主 codec（
+`--default-codec`）的默认流不可表达时拒绝启动（
+`event=server.config_rejected reason=default_packet_duration_not_expressible`）；次级 codec 不可表达时只关闭该 codec
+的连接能力并告警（`event=server.codec_connection_disabled`），服务仍用主 codec 启动。典型例子是 44.1kHz 会话上的 Opus：Opus
 固定 48kHz，默认流无法表达，因此 `allow_opus` 会被置 false；48kHz s24 等编码同理（Opus 只吃 s16/f32 输入）。
 
-Opus 会话的采样率固定 48kHz；采集设备不是 48kHz 时，采集线程用预分配 scratch 做 一次流式 SRC。PCM
-会话不做任何重采样：采集后端必须原生支持会话格式，启动后回读 不一致会拒绝启动。客户端播放也不做会话格式转换（WASAPI
+Opus 会话的采样率固定 48kHz；采集设备不是 48kHz 时，采集线程用预分配 scratch 做一次流式 SRC。PCM
+会话不做任何重采样：采集后端必须原生支持会话格式，启动后回读不一致会拒绝启动。客户端播放也不做会话格式转换（WASAPI
 允许端点混音由系统转换； AAudio 要求 encoding/channels 完全一致，sample_rate 允许系统 SRC；硬约束不符返回
 `FormatUnsupported`）。
 
@@ -87,11 +87,11 @@ Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
 ### 1.3 会话内多流
 
-一条流 = 一组 `(codec, packet_us, sample_rate, channels, encoding, opus_bitrate)`。 配置完全相同的客户端共享一条流（一个编码器、一份
+一条流 = 一组 `(codec, packet_us, sample_rate, channels, encoding, opus_bitrate)`。配置完全相同的客户端共享一条流（一个编码器、一份
 datagram、一个 SSRC）。
 
 - 会话的 **采样率/声道/位深**是所有流的上限；第二条流不能改这三项。
-- 第二条流 **可以**改 codec 与打包时长：块环按流自己的 `StreamPacketizer` 切帧， 所以 PCM 2ms 会话可以同时开 Opus 5ms
+- 第二条流 **可以**改 codec 与打包时长：块环按流自己的 `StreamPacketizer` 切帧，所以 PCM 2ms 会话可以同时开 Opus 5ms
   流（显式档位；Opus 默认是 5ms），反之亦然；前提是 Opus 菜单合法。
 - 不做“已切好帧的二次重打包”；这是“一个采集帧不能按客户端重新分帧”的结构边界。
 - 流表上限默认 8 条（`ServerCapabilities::max_streams`）；达到上限返回
@@ -119,7 +119,7 @@ datagram、一个 SSRC）。
 | 收包退避起步 / 上限             | 5ms / 250ms           | `UDP_RX_BACKOFF_BASE_MS` / `UDP_RX_BACKOFF_MAX_MS`                         |
 
 两族各一条 socket，共用同一端口；v6 socket 保持 `v6_only`，永不出现 `::ffff:`。
-`--bind-ipv4 none` / `--bind-ipv6 none` 关闭该族（控制面与数据面一起关），至少保留一族。 数据面没有地址通告：客户端用控制连接的对端地址作为
+`--bind-ipv4 none` / `--bind-ipv6 none` 关闭该族（控制面与数据面一起关），至少保留一族。数据面没有地址通告：客户端用控制连接的对端地址作为
 UDP 目标，端口由 `ConnectAck`
 下发；`--udp-port-override` 只覆盖端口。
 
@@ -137,7 +137,7 @@ UDP 目标，端口由 `ConnectAck`
 | `CONTROL_KEEPALIVE_INTERVAL`             | 1000 ms | `control_config.h`；控制面探活节奏                                                       |
 | `CONTROL_KEEPALIVE_MISS_THRESHOLD`       |       3 | `control_config.h`；transport 级连续 IO 失败判 TransportDead，`control_client.cpp` 使用  |
 
-存活分层：TCP Keepalive 管 session/控制面存活；UDP heartbeat 管 association 建立 与 NAT/endpoint 续命。两者独立，互不替代。
+存活分层：TCP Keepalive 管 session/控制面存活；UDP heartbeat 管 association 建立与 NAT/endpoint 续命。两者独立，互不替代。
 
 ### 2.3 控制协议固定值
 
@@ -187,7 +187,7 @@ UDP 目标，端口由 `ConnectAck`
 
 - 块环写满覆盖最旧 PCM；落后超过容量的读者 `read()` 返回 0，由切分器重对齐并计 resync。环是“已写入但未被各流取走”的积压窗口，稳态近空。
 - 编码帧队列满丢 **最新**帧；队列只装预编码帧，深度不引入稳态延迟。
-- 每个目标 endpoint 一条发送 lane：外部生产者入队满时 drop-newest；strand 本地 入队满时 drop-oldest；in-flight
+- 每个目标 endpoint 一条发送 lane：外部生产者入队满时 drop-newest；strand 本地入队满时 drop-oldest；in-flight
   不受影响。慢客户端不影响其他客户端。
 - 发送线程晚醒时最多补发 5 帧恢复相位；超过上限才钉回相位并计 `phase_resets`。
 
@@ -209,20 +209,20 @@ UDP 目标，端口由 `ConnectAck`
 | 事件评估最小间隔            |                                                1000 ms | `playout_config.h` `PLAYOUT_EVENT_EVAL_MIN_INTERVAL_MS`                                                     |
 | 策略初始 target（默认装配） |                                      30 ms，运行期覆盖 | `playout_policy.h` `initial_target_ms`                                                                      |
 
-- 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..1024 槽， 否则连接失败。C API 只有毫秒容量，没有槽覆盖入口。
+- 容量以毫秒传入，连接时按会话 F 四舍五入成槽；换算结果必须落在 4..1024 槽，否则连接失败。C API 只有毫秒容量，没有槽覆盖入口。
 - 起步 target = `max(slots_for_ms_ceil(startup_target_ms), 几何地板 + 1)`，再钳到
   `[1, floor(capacity × 2/3)]`。
 - `--fixed-target-ms`（默认 0 = 自适应）是 **毫秒权威**的固定 target：
   `>0` 时关闭全部自适应评估，起步/prefill/reset target = `slots_for_ms_ceil(fixed_ms)`， **只**受结构容量 `capacity−1`
-  约束（不套 2/3 比例），低于几何地板只 warn 不抬升； 必须 `< T_max`，负值/非有限值拒绝，且与 `--floor-target-ms` 互斥。
+  约束（不套 2/3 比例），低于几何地板只 warn 不抬升；必须 `< T_max`，负值/非有限值拒绝，且与 `--floor-target-ms` 互斥。
   它替换的是旧的布尔 `--playback-fixed-target`——旧拼写已硬切为未知选项。
-- `--startup-target-ms` 只抬高 **起步** target，运行期地板由几何地板与漂移地板 合成；毫秒→槽用 `slots_for_ms_ceil`
-  （向上取整，保证不低于指定值）。 不是持续生效的硬下限。固定 target 模式下本项不参与（显式传入时启动期 warn 一次）。
+- `--startup-target-ms` 只抬高 **起步** target，运行期地板由几何地板与漂移地板合成；毫秒→槽用 `slots_for_ms_ceil`
+  （向上取整，保证不低于指定值）。不是持续生效的硬下限。固定 target 模式下本项不参与（显式传入时启动期 warn 一次）。
 - `--floor-target-ms`（高级 opt-in，默认 0 = 关闭）是 **仅 u64 exact-media 生产路径**的持续硬下限：>0 时 u64 起步 target 也抬到
-  `ceil(floor_ms / packet_ms)`； 若该值超过起步结构比例 `capacity × 2/3`，上限只放宽到 floor 本身（连接期已保证 floor <
+  `ceil(floor_ms / packet_ms)`；若该值超过起步结构比例 `capacity × 2/3`，上限只放宽到 floor 本身（连接期已保证 floor <
   T_max）。u64 每次 target 评估取 `floor_ms = max(几何, 漂移, 手工)`。 **u16 legacy 是冻结路径：完全忽略本项**，轨迹与
-  floor=0 逐位相同（确认 u16 会话后 打一次 `event=playout.floor_target_ignored`）。它不是自动 profile，也不替代 startup
-  target；固定 target 模式下没有评估，所以 **与 fixed >0 互斥**（配置两者会被拒绝， 不会静默忽略）。详见 §4.3。
+  floor=0 逐位相同（确认 u16 会话后打一次 `event=playout.floor_target_ignored`）。它不是自动 profile，也不替代 startup
+  target；固定 target 模式下没有评估，所以 **与 fixed >0 互斥**（配置两者会被拒绝，不会静默忽略）。详见 §4.3。
 
 ### 4.2 几何地板、T_max、headroom
 
@@ -244,10 +244,10 @@ T_max_slots_u16 = capacity - 2                                // u16 冻结
 | 粗槽              | `packet_ms ≥ 9ms` 时 +1 槽                                | `playout_policy.h` `geometric_floor_slots()`                   |
 | 构造期夹取        | `capacity − 1`                                            | `runtime/client_runtime_setup.cpp`                             |
 
-T_max 是 **安全帽**，不是产品常数：它保证 target 不顶到窗口边缘。任何新公式都 必须先被 T_max 夹住；地板若超过 T_max 也要先钳到
+T_max 是 **安全帽**，不是产品常数：它保证 target 不顶到窗口边缘。任何新公式都必须先被 T_max 夹住；地板若超过 T_max 也要先钳到
 T_max，不能让 clamp 反转。
-`--floor-target-ms` 是唯一例外：它不允许被钳制——`>= T_max` 在启动/连接期 直接拒绝（见 §4.3）。该例外只作用于 **u64
-exact-media 路径**；u16 legacy 是冻结路径， 根本不读手工下限，轨迹与 floor=0 逐位相同。
+`--floor-target-ms` 是唯一例外：它不允许被钳制——`>= T_max` 在启动/连接期直接拒绝（见 §4.3）。该例外只作用于 **u64
+exact-media 路径**；u16 legacy 是冻结路径，根本不读手工下限，轨迹与 floor=0 逐位相同。
 
 ### 4.3 target 公式与漂移地板
 
@@ -266,10 +266,10 @@ drift_used     = 收敛档（drift_valid + 30s 干净窗） ? drift_ff_error_bou
 ```
 
 `floor_target_min_ms` = `--floor-target-ms`（默认 0 = 不加这一项）。它只作为 **u64** 合成地板的第三项， **不进入**
-`drift_floor_ms` 诊断、不参与 drift 估计/FF、不新增 评估节拍。u16 legacy 冻结路径不读它：`effective_floor` 只取几何地板，因此同一输入下
-floor=20ms 与 floor=0 的 u16 轨迹逐位相同。连接期校验必须严格小于 T_max；越界拒绝启动， 不静默钳制。
+`drift_floor_ms` 诊断、不参与 drift 估计/FF、不新增评估节拍。u16 legacy 冻结路径不读它：`effective_floor` 只取几何地板，因此同一输入下
+floor=20ms 与 floor=0 的 u16 轨迹逐位相同。连接期校验必须严格小于 T_max；越界拒绝启动，不静默钳制。
 
-**固定 target（`--fixed-target-ms > 0`）不走上面的公式**：`update_target()` 完全 不运行（5s
+**固定 target（`--fixed-target-ms > 0`）不走上面的公式**：`update_target()` 完全不运行（5s
 网格、事件触发、涨/跌票、reserve、漂移地板都停），因此也没有 `floor_ms` /
 `desired` / 评估日志。它只有一条解析：
 
@@ -283,12 +283,12 @@ initial_target = prefill_target = reset_target = fixed_slots
 `event=client.fixed_target_below_floor`，不拒绝、也不抬升。固定模式与 `--floor-target-ms > 0` 互斥（floor
 只在评估里生效，配置了也永远不会被评估）。 CLI、C API v1 与 GUI（`settings_version=1`）都只使用毫秒固定目标。
 
-**raw `drift_ppm` 任何情况下都不进入地板**。`drift_valid` 只表示漂移窗口长度/样本数够了， 不是网络干净判据；`udp_impair`
+**raw `drift_ppm` 任何情况下都不进入地板**。`drift_valid` 只表示漂移窗口长度/样本数够了，不是网络干净判据；`udp_impair`
 的随机延迟/乱序会污染 arrival-based 漂移估计，旧行为把
-`max(|drift_ppm|, drift_cold_bound)` 放进地板，曾把 target 顶到 `T_max`。现在只有连续 6 次 （30s）干净评估且 `drift_valid`
-的收敛档才使用 FF 误差界；其余（短窗、源 gap、静默、切歌， 以及 valid 但未收敛）一律用冷启界。两界当前同为 400ppm，但语义独立：收敛档是
-FF 残差界， 冷启档是“无收敛兜底”界；真实漂移由速率环的 FF/PI 吸收，不由地板兜底。这样 random delay/ reorder 不能经地板抬高
-target。地板仍钳到 `T_max`：raw drift 不再产生大值，但 block 项用 实测到达 P99（延迟阶跃/积压可达数百 ms）没有上界，防御性钳制仍必需。
+`max(|drift_ppm|, drift_cold_bound)` 放进地板，曾把 target 顶到 `T_max`。现在只有连续 6 次（30s）干净评估且 `drift_valid`
+的收敛档才使用 FF 误差界；其余（短窗、源 gap、静默、切歌，以及 valid 但未收敛）一律用冷启界。两界当前同为 400ppm，但语义独立：收敛档是
+FF 残差界，冷启档是“无收敛兜底”界；真实漂移由速率环的 FF/PI 吸收，不由地板兜底。这样 random delay/ reorder 不能经地板抬高
+target。地板仍钳到 `T_max`：raw drift 不再产生大值，但 block 项用实测到达 P99（延迟阶跃/积压可达数百 ms）没有上界，防御性钳制仍必需。
 
 | 常量                             |                                           值 | 定义位置                                                  |
 |----------------------------------|---------------------------------------------:|-----------------------------------------------------------|
@@ -309,23 +309,23 @@ target。地板仍钳到 `T_max`：raw drift 不再产生大值，但 block 项�
 - **stall 事件触发评估（默认开）**：5s 周期网格保持不变；单次 push 的
   `stall_peak_ms > event_eval_stall_threshold_ms` 时，不等下一拍网格，立即走 **同一条**
   评估体一次。条件还包括：仅 u64 生产路径（u16 冻结路径永不进入）、
-  `event_eval_min_interval_ms > 0` 且 `now_ns` 严格晚于上次事件评估、距上次不少于该间隔。 相等时间戳的重复 push
-  合并为同一拍（不评估、不消耗限速窗口）；时钟回退按 reset 语义 视为到期。一次触发一次评估；与周期评估同拍时合并为一次（只做一次评估）。事件评估只
+  `event_eval_min_interval_ms > 0` 且 `now_ns` 严格晚于上次事件评估、距上次不少于该间隔。相等时间戳的重复 push
+  合并为同一拍（不评估、不消耗限速窗口）；时钟回退按 reset 语义视为到期。一次触发一次评估；与周期评估同拍时合并为一次（只做一次评估）。事件评估只
   推进事件时间戳， **不推进也不重排** 5s 网格相位。25ms/eval 涨帽、clean 门控、reserve、
   `high_water` 与 clean 语义全部不变；也没有稳态 +4/+6ms 地板余量。 **stall 门 = 0（关检测）时 `stall_peak_ms` 恒为
-  0，事件触发永远不会发生**， 评估回到纯 5s 网格。
+  0，事件触发永远不会发生**，评估回到纯 5s 网格。
 - 阈值 30ms 的依据：干净 5G 实测最大 stall 18.9ms（留约 11ms 余量），实测拥塞瞬态 stall ~45ms。2.4G PCM10 路径的 stall 门是
-  50ms，正常不会产生 >30ms 的 `stall_peak`， 预期不触发。真机 5G 已跑通事件触发路径，但没有做关闭/开启的收益 A/B；默认开是
-  owner 的取舍（稳定性优先于低延迟招牌），不是“实网已验证”。`0` 关闭；启用事件触发时间隔 必须 >0，否则 CLI
+  50ms，正常不会产生 >30ms 的 `stall_peak`，预期不触发。真机 5G 已跑通事件触发路径，但没有做关闭/开启的收益 A/B；默认开是
+  owner 的取舍（稳定性优先于低延迟招牌），不是“实网已验证”。`0` 关闭；启用事件触发时间隔必须 >0，否则 CLI
   拒绝。调参建议见 [playback_tuning.md](playback_tuning.md)。
 
-- 快攻（rise）：每次评估步长 `min(gap, 5ms/s × 5s)`，即最多 25ms， **按帧精确累加**； 上界钳到 `max_target_slots`。loss
+- 快攻（rise）：每次评估步长 `min(gap, 5ms/s × 5s)`，即最多 25ms， **按帧精确累加**；上界钳到 `max_target_slots`。loss
   **绝不驱动** rise。
-- 快降（fall）：只有 clean 窗才降。地板驱动时每评估最多 20ms（理论上限 4ms/s， 不是实际回落率）；抖动驱动保留 6 票/30s、每次 −1
+- 快降（fall）：只有 clean 窗才降。地板驱动时每评估最多 20ms（理论上限 4ms/s，不是实际回落率）；抖动驱动保留 6 票/30s、每次 −1
   槽的慢放。实际 clean 回落由 reserve 衰减限速，约 25s（从 clean 窗起点计）。
 - reserve：rise 买到的、高于当时地板的 cushion（帧）。clean 窗内线性衰减到 0；
   `reserve_evals = round(30000 / 5000) = 6`。`reserve_frames = base × (6−clean_votes)/6`。
-- clean 窗 = `loss_clean && stall_clean && state_clean`：无新 loss_gap、`stall_peak≤0`、 上一拍不是 `Starved`。非 clean
+- clean 窗 = `loss_clean && stall_clean && state_clean`：无新 loss_gap、`stall_peak≤0`、上一拍不是 `Starved`。非 clean
   不降，票清零，reserve 保持。
 - 漂移地板只在 u64 路径存在；u16 冻结路径 `drift_floor_ms ≡ 0`，也没有 reserve。
 
@@ -351,7 +351,7 @@ target。地板仍钳到 `T_max`：raw drift 不再产生大值，但 block 项�
 | BL EWMA 时间常数             |                                        75 ms | `rate_actuator.h` `bl_ewma_tau_ms`                                                                                                                                                                                                             |
 | PI 积分增益                  |                                    1e-8 ms⁻² | `rate_actuator.h` `ki_per_ms2`                                                                                                                                                                                                                 |
 
-速率执行器只修播放时钟与媒体时钟的缓慢漂移，不修缺口/丢包；缺口交给掩盖， 迟到/越窗交给重锚/DropToTarget。u64 生产路径的连续权限独立压到
+速率执行器只修播放时钟与媒体时钟的缓慢漂移，不修缺口/丢包；缺口交给掩盖，迟到/越窗交给重锚/DropToTarget。u64 生产路径的连续权限独立压到
 ±300ppm， target 阶跃瞬态也在听阈下；u16 冻结路径仍为 ±1%。速率控制要求会话编码为 `f32` 或 `s16`
 （其它位深会禁用并打 warn）。
 
@@ -429,7 +429,7 @@ capture 侧没有 settle 预算；capture 的 pinned 源丢失是严格 Fatal，
 
 ## 7. CLI
 
-两个 CLI 都先解析参数，再构造 runtime。`--help`/`--version`/`--list-devices` 是 提前退出路径；其余错误退出码 1。数值旋钮的
+两个 CLI 都先解析参数，再构造 runtime。`--help`/`--version`/`--list-devices` 是提前退出路径；其余错误退出码 1。数值旋钮的
 0/负值语义在各表后单独说明。
 
 ### 7.1 aqua_server
@@ -493,40 +493,40 @@ capture 侧没有 settle 预算；capture 的 pinned 源丢失是严格 Fatal，
 | `--list-devices`             | —                   | 列出 OUTPUT 后退出                                                                                                                                                                                                                                                                                                                                          |
 | `--version` / `--help`       | —                   | 打印后退出                                                                                                                                                                                                                                                                                                                                                  |
 
-已移除的历史 client 槽覆盖参数： **`--jb-capacity`** 与 **`--jb-min-target`**（值为槽）。 现在 CLI 与 C API 都只提供毫秒口径（C
+已移除的历史 client 槽覆盖参数： **`--jb-capacity`** 与 **`--jb-min-target`**（值为槽）。现在 CLI 与 C API 都只提供毫秒口径（C
 API v1 没有槽覆盖字段）。
 
 ### 7.3 数值语义与优先级
 
 - `--disable-rate-control`：cxxopts 布尔，默认 false；传 `--disable-rate-control` 即
-  `config.playout_rate_control = false`。它是唯一开关，没有正向形式；省略即保持速率 控制开启，显式
+  `config.playout_rate_control = false`。它是唯一开关，没有正向形式；省略即保持速率控制开启，显式
   `--disable-rate-control=false` 等价于省略。
 - `--stall-peak-cap-ms`：`0` = 关闭 stall 峰值项；负值 = 用内置默认。
 - `--stall-decay-ms-per-s`：`0` = 峰值永久保持（不是关闭衰减机制）；负值 = 用内置默认。
 - `--stall-threshold-ms`： **毫秒是权威口径**。默认 `-1` = auto (`max(5 × packet_ms, 15ms)`)；`0` = 关检测（裸 RFC 3550，唯一
   A/B 开关）；
   `>0` = 精确物理门， **不套 15ms 下限**（显式就是显式，10 就是 10ms）；任意负值都是 auto 哨兵；`NaN`/`±Inf` 解析期拒绝。显式值
-  `<15ms` 与正常采集块成串间隔 （约 7–11ms）重叠，会按原值生效但启动期打一次
+  `<15ms` 与正常采集块成串间隔（约 7–11ms）重叠，会按原值生效但启动期打一次
   `event=client.stall_gate_below_floor`。旧拼写 `--playback-stall-threshold`（包周期） **已硬切移除**，按未知选项失败。
 - 所有浮点数值项（`--request-packet-ms`、播放参数的毫秒/百分比项、
   `--test-drop-audio-percent`、`--endpoint-padding-periods`）必须有限：
-  `NaN` / `±Inf` 解析期显式报错，不会被落成默认值或未定义转换；负值/0 的哨兵语义 按上面的逐项说明处理。Core 的
+  `NaN` / `±Inf` 解析期显式报错，不会被落成默认值或未定义转换；负值/0 的哨兵语义按上面的逐项说明处理。Core 的
   `validate_client_playout_config` 对直接装配
   `ClientRuntimeConfig` 的入口（C API / GUI / embedder）做同一道拒绝，位置在
   `start()`/connect 碰设备与网络之前。
 - `--capacity-ms`：必须 >0；换算后 4..1024 槽。0/负值解析期拒绝。
 - `--startup-target-ms`：≥0；0 = 只用几何地板；负值解析期拒绝。
 - `--floor-target-ms`：默认 0 = off。>0 时必须有限且 **严格小于**
-  `T_max = capacity − 20ms headroom`（默认 110ms ⇒ 90ms）；解析期先按毫秒容量 检查，连接期再按实际换算槽数/包时长精确检查，任一失败都拒绝启动。负值/非有限值
-  解析期拒绝。不静默钳制；显式 `0` 在 `event=cli.playback_options` 里来源仍为 `cli`。 仅作用于 u64 exact-media 生产路径；u16
+  `T_max = capacity − 20ms headroom`（默认 110ms ⇒ 90ms）；解析期先按毫秒容量检查，连接期再按实际换算槽数/包时长精确检查，任一失败都拒绝启动。负值/非有限值
+  解析期拒绝。不静默钳制；显式 `0` 在 `event=cli.playback_options` 里来源仍为 `cli`。仅作用于 u64 exact-media 生产路径；u16
   legacy 冻结路径忽略它（>0 时在确认 u16 会话后打一次 `event=playout.floor_target_ignored reason=u16_legacy`）， **不因 u16
   拒绝该选项**。
-- `--fixed-target-ms`：默认 0 = 自适应。>0 时同一套有限/`< T_max` 校验 （解析期按毫秒容量、连接期按实际槽几何各一次），另加两条交互规则：
-    - 与 `--floor-target-ms > 0` **互斥**——固定模式不跑评估，floor 永远不会被 评估；两者同时给会被拒绝（
+- `--fixed-target-ms`：默认 0 = 自适应。>0 时同一套有限/`< T_max` 校验（解析期按毫秒容量、连接期按实际槽几何各一次），另加两条交互规则：
+    - 与 `--floor-target-ms > 0` **互斥**——固定模式不跑评估，floor 永远不会被评估；两者同时给会被拒绝（
       `validate_client_playout_config`），不静默忽略。
-    - `--startup-target-ms` 在固定模式下不参与：显式传入时启动期 warn 一次 （`event=client.fixed_target_startup_ignored`
-      ）；test-only 强制槽钩子同理 （`event=client.fixed_target_force_hook_ignored`，它只在评估里生效）。
-    - 解析：`fixed_slots = clamp(slots_for_ms_ceil(fixed_ms), 1, capacity − 1)`； 低于几何地板只打一次
+    - `--startup-target-ms` 在固定模式下不参与：显式传入时启动期 warn 一次（`event=client.fixed_target_startup_ignored`
+      ）；test-only 强制槽钩子同理（`event=client.fixed_target_force_hook_ignored`，它只在评估里生效）。
+    - 解析：`fixed_slots = clamp(slots_for_ms_ceil(fixed_ms), 1, capacity − 1)`；低于几何地板只打一次
       `event=client.fixed_target_below_floor`，不拒绝、不抬升。
     - 旧拼写 `--playback-fixed-target`（布尔、固定 4 槽） **已硬切移除**，按未知选项失败。
 - `--endpoint-padding-periods`：必须有限；≤0 = 灌满端点；正值钳到
@@ -537,12 +537,12 @@ API v1 没有槽覆盖字段）。
 
 ## 8. C API 默认值（Android）
 
-`aqua_capi` 是 Android/JNI 专用的 client 播放侧 C 边界（[decisions.md](decisions.md) §14）， 当前是 **单一代际 v1**：只有一个
-`aqua_client_config_t` + `aqua_client_create()`，没有 旧结构体、`present` 位图或兼容入口。`libaqua.so` 与 APK 始终一起重建，
+`aqua_capi` 是 Android/JNI 专用的 client 播放侧 C 边界（[decisions.md](decisions.md) §14），当前是 **单一代际 v1**：只有一个
+`aqua_client_config_t` + `aqua_client_create()`，没有旧结构体、`present` 位图或兼容入口。`libaqua.so` 与 APK 始终一起重建，
 `struct_size` 必须等于本库 sizeof；不匹配直接拒绝（构建产物错配，不是可兼容场景）。
 
-配置字段全部显式给定，与 `ClientRuntimeConfig` / CLI 同义；只有少数可选旋钮用负值 表达“策略默认”（见下表的 stall 三项）。数值的
-finite/range 校验仍由 Core 的 `validate_client_*` 在 `start()` 前统一完成，C API 不复制第二套规则；失败 原因经
+配置字段全部显式给定，与 `ClientRuntimeConfig` / CLI 同义；只有少数可选旋钮用负值表达“策略默认”（见下表的 stall 三项）。数值的
+finite/range 校验仍由 Core 的 `validate_client_*` 在 `start()` 前统一完成，C API 不复制第二套规则；失败原因经
 `aqua_client_get_last_error()` 读回。
 
 | 字段                            | 语义                                                         | 默认 / 备注                               |
@@ -577,9 +577,9 @@ App 的预设是产品值（见 [android.md](android.md) §5.1），桌面 clien
 默认自动漂移。core 的播放窗口默认值见 §4。
 
 不暴露的 CLI 能力：`--test-*` 测试钩子、`--packet-trace`、`--log-file`、WASAPI 专属的
-`--endpoint-padding-periods`。三个播放开关（掩盖 / 拼接 / 速率控制）已作为正向布尔 字段暴露。
+`--endpoint-padding-periods`。三个播放开关（掩盖 / 拼接 / 速率控制）已作为正向布尔字段暴露。
 
-请求值不是生效值：`request_codec` / `request_packet_ms` / `request_opus_kbps` 都只是 握手偏好；实际 codec / 打包时长 / 码率以
+请求值不是生效值：`request_codec` / `request_packet_ms` / `request_opus_kbps` 都只是握手偏好；实际 codec / 打包时长 / 码率以
 `aqua_connect_result_t` 的 `codec` /
 `packet_ms` / `opus_bitrate_kbps` 为准。
 
@@ -595,7 +595,7 @@ C API 只暴露 5 组有真实来源的字段：
 | `aqua_playout_snapshot_t` | 窗口几何、target/lead、缺帧/掩盖、恢复动作、速率/漂移、延迟账本之外的端到端量 |
 | `aqua_ledger_snapshot_t`  | 延迟账本各段（total / sum / unaccounted / decode / store / endpoint）         |
 
-每组首字段是 `field_count`；JNI 返回 `LongArray(field_count)`，`[0] = field_count`。 时间量（`*_ms`）跨 JNI 用微秒（×1000），比值
+每组首字段是 `field_count`；JNI 返回 `LongArray(field_count)`，`[0] = field_count`。时间量（`*_ms`）跨 JNI 用微秒（×1000），比值
 ×1e6；槽计数（`*Slots` /
 `dropFrames`）是计数，不表示时间，App 显示时按会话包长换算成 ms。
 
@@ -603,15 +603,15 @@ C API 只暴露 5 组有真实来源的字段：
 
 - 控制面 v1、8 字节帧头、4096 字节 body 上限、当前消息类型编号。
 - Audio wire：12B RTP + 2B 分片头、PT 96/97/98、u16 seq、u32 timestamp/SSRC、 Heartbeat 5 字节小端、单 datagram 1414B 协议上界。
-- 一个会话一套采样率/声道/位深；协议 **不携带** `capture_block_frames`，该字段未上线。 客户端几何地板用观测到的到达
+- 一个会话一套采样率/声道/位深；协议 **不携带** `capture_block_frames`，该字段未上线。客户端几何地板用观测到的到达
   P99，未建立时用 10ms 名义值。
 - 会话内 `AudioFormat` 与 `F` 固定；设备可运行期切换，格式不可热切换。
-- 每个内容 datagram 的 wire seq 严格 +1；同一帧的各分片共享 timestamp； 时钟 marker 不占内容 seq。
+- 每个内容 datagram 的 wire seq 严格 +1；同一帧的各分片共享 timestamp；时钟 marker 不占内容 seq。
 - 没有 TCP 媒体通道；音频恒走 UDP。
 
 ## 10. 已知的常量/注释冲突（按行为记录）
 
-以下不是“代码 bug”，是文档/注释与当前行为不一致。 **文档以行为为准**，不要为了 迎合旧常量去改代码。
+以下不是“代码 bug”，是文档/注释与当前行为不一致。 **文档以行为为准**，不要为了迎合旧常量去改代码。
 
 1. **控制面 keepalive 判死阈值（已收编，不再冲突）**：`CONTROL_KEEPALIVE_MISS_THRESHOLD`
    与 `CONTROL_IO_TIMEOUT` 现在由 `control_config.h` 唯一定义、`control_client.cpp`
@@ -620,17 +620,17 @@ C API 只暴露 5 组有真实来源的字段：
 2. **`max_datagram_bytes` 被忽略**：`ConnectRequest.max_datagram_bytes` 能编码/ 解码，但服务端裁决不使用它；
    `ServerCapabilities::max_datagram_bytes` 虽然被赋成 1400，`validate_stream_key()` 也不读它。实际单 datagram 预算恒为
    `UDP_AUDIO_PAYLOAD_BYTES = 1400`。不要把它写成“客户端可协商的 MTU”。
-3. **capabilities 只记录、不门控**：客户端当前以 `capabilities = 0` 连接； 服务端把原始 bits 打进 debug 日志，但协商不看能力位。
+3. **capabilities 只记录、不门控**：客户端当前以 `capabilities = 0` 连接；服务端把原始 bits 打进 debug 日志，但协商不看能力位。
    能力位不是当前的功能开关。
-4. **零负载时钟 marker 的旧注释**：`control_protocol.h` 的能力位注释称“源静默改为 静音样本、线上不再有零负载标记”，但当前代码仍发送
-   PT=98 marker（零负载、不占 内容 seq）。行为以 `network_frame.h` 与 dispatcher 为准。
+4. **零负载时钟 marker 的旧注释**：`control_protocol.h` 的能力位注释称“源静默改为静音样本、线上不再有零负载标记”，但当前代码仍发送
+   PT=98 marker（零负载、不占内容 seq）。行为以 `network_frame.h` 与 dispatcher 为准。
 5. **（已删除）扁平 JNI 诊断数组**：C API v1 只有 5 组模块化快照，不再有
    `aqua_client_diagnostics_t` / `AQUA_DIAGNOSTICS_FIELD_COUNT` 或扁平数组下标契约。
-6. **（已删除）C API 槽/包周期字段**：`jb_*` 字段、旧结构体与 `present` 位图全部 移除；配置与快照的时间量都是毫秒（见 §8）。
-7. **（已修正）`--startup-target-ms` 的 help 文案**：已改为“只抬高起步 target、 不是持续硬下限”，与行为一致。
+6. **（已删除）C API 槽/包周期字段**：`jb_*` 字段、旧结构体与 `present` 位图全部移除；配置与快照的时间量都是毫秒（见 §8）。
+7. **（已修正）`--startup-target-ms` 的 help 文案**：已改为“只抬高起步 target、不是持续硬下限”，与行为一致。
 8. **（已删除）`DEFAULT_BIND_IP`**：该常量已在整理中移除；server 绑定走
    `DEFAULT_UDP_IPV4` / `DEFAULT_UDP_IPV6` 与 CLI 的 `--bind-ipv4/--bind-ipv6`。
-9. **（已修正）`StreamProfile::is_valid` 的注释**：已改为“帧上限（允许分片）， 单 datagram 预算由分片器负责”。
+9. **（已修正）`StreamProfile::is_valid` 的注释**：已改为“帧上限（允许分片），单 datagram 预算由分片器负责”。
 10. **（已修正）速率执行器头注释**：已改为 u64 路径使用 5 参 PI（`ki_per_ms2`）+ 漂移前馈，纯 P 只保留给 u16 冻结路径。
 11. **（已修正）`event=cli.playback_options` 的来源后缀**：parser 现在为
     `prov.capacity` / `prov.startup_target` 显式赋值，显式传毫秒参数打印 `cli`。
@@ -639,7 +639,7 @@ C API 只暴露 5 组有真实来源的字段：
 13. **（已删除）旧诊断组**：`aqua_client_jitter_buffer_stats_t` 与
     `aqua_client_jitter_control_stats_t` 的无来源字段（`desired_slots`、水位带、 episode、`push_*` 等）已删除；诊断只输出有真实来源的
     5 组，避免把 “没有数据”读成“闭环在工作”。
-14. **（已删除）`jb_underrun_penalty_slots`**：该字段没有实现，已随 v1 一起删除； 不要恢复成“可调旋钮”。
+14. **（已删除）`jb_underrun_penalty_slots`**：该字段没有实现，已随 v1 一起删除；不要恢复成“可调旋钮”。
 
 ## 11. 验证入口
 

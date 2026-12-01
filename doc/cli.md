@@ -1,7 +1,7 @@
 # Aqua CLI
 
 本文件描述两个命令行前端 `aqua_server_cli` / `aqua_client_cli` 的当前实现：进程结构、
-参数解析契约、主循环、控制/诊断节奏、参数语义、帮助/错误与退出码。CLI 是薄应用层： 只做参数解析、进程生命周期与诊断呈现， **不复制
+参数解析契约、主循环、控制/诊断节奏、参数语义、帮助/错误与退出码。CLI 是薄应用层：只做参数解析、进程生命周期与诊断呈现， **不复制
 Core 业务逻辑**，也不是第二个 runtime。
 
 行为以 `aqua_app/cli/` 的源码为准；默认值、范围与常量只引用
@@ -17,16 +17,16 @@ Core 业务逻辑**，也不是第二个 runtime。
 | `aqua_client_cli` | `aqua_app/cli/cli_parser/cli_parser_client.cpp` | `aqua_app/cli/client_main.cpp` | 直链 `aqua_client_core`，构造 `ClientRuntime` |
 
 两个前端共享 `cli_parser/cli_common.h`：`ParseOutcome`、退出码映射、argv[0] 取 basename、 Windows 控制台 UTF-8 设置、音频
-encoding 解析、逐族绑定地址校验。C API / JNI **不在这条 链上**：桌面 CLI 与 GUI 都用 C++ 头直接调用 core，`aqua_capi` 只服务
+encoding 解析、逐族绑定地址校验。C API / JNI **不在这条链上**：桌面 CLI 与 GUI 都用 C++ 头直接调用 core，`aqua_capi` 只服务
 Android（见
 [decisions.md](decisions.md) §14）。
 
-桌面 GUI server（`aqua_server_gui`）复用同一个 `parse_server_cli`，所以命令行参数语义 与上表完全一致；它在表单里只暴露
-**毫秒**口径（默认编码、`--default-pcm/opus-packet-duration-ms`、 默认 Opus 码率、会话超时/清理、音频格式、日志文件），帧数 F 由
+桌面 GUI server（`aqua_server_gui`）复用同一个 `parse_server_cli`，所以命令行参数语义与上表完全一致；它在表单里只暴露
+**毫秒**口径（默认编码、`--default-pcm/opus-packet-duration-ms`、默认 Opus 码率、会话超时/清理、音频格式、日志文件），帧数 F 由
 core 在启动时派生， GUI 不显示也不接受 `--audio-packet-frames`（传入时启动日志会明确提示该参数不进入表单）。
 
-桌面 GUI client（`aqua_client_gui`）不解析 CLI 参数；它把同一组连接/播放参数暴露在 设置 GUI 里（服务器地址/端口、请求编码/打包时长/Opus
-码率、9 个毫秒播放参数、 固定目标/手工硬下限、事件评估、掩盖与拼接、速率控制、端点水位、回放缓冲、 持续日志文件）。 打包时长沿用
+桌面 GUI client（`aqua_client_gui`）不解析 CLI 参数；它把同一组连接/播放参数暴露在设置 GUI 里（服务器地址/端口、请求编码/打包时长/Opus
+码率、9 个毫秒播放参数、固定目标/手工硬下限、事件评估、掩盖与拼接、速率控制、端点水位、回放缓冲、持续日志文件）。打包时长沿用
 Android 的档位：2.5/5/10/20 ms，2 ms 仅在显式请求 PCM 时可选； Opus 码率也使用 Android 同款档位（自动 / 32 / 64 / 80 / 96 /
 128 / 160 / 192 / 256 / 320 kbps）。 F 只在 core 内部可见，GUI 只显示打包时长（ms）。
 
@@ -66,13 +66,13 @@ return 退出码（见 §6.1）
 
 - **日志 sink 在解析之后才初始化**。`--help` / `--version` / `--list-devices` 直接写 stdout/stderr，不经过 logger；
   `--log-file` 打不开只 warn 并退回纯控制台，不阻断启动。
-- **LogDrain 最先构造、最后析构**（`server_main.cpp` / `client_main.cpp` 的函数级 RAII）， 保证 worker join 之后同步排空日志。第二次信号走
+- **LogDrain 最先构造、最后析构**（`server_main.cpp` / `client_main.cpp` 的函数级 RAII），保证 worker join 之后同步排空日志。第二次信号走
   `_Exit`，不经过它（by design）。
-- **诊断与控制在专用线程**：两者都可能做格式化写控制台或同步设备枚举/切换，不能占用 网络 ioc；网络 ioc
+- **诊断与控制在专用线程**：两者都可能做格式化写控制台或同步设备枚举/切换，不能占用网络 ioc；网络 ioc
   只留收包、发包、heartbeat/ACK、transport strand。
 - **信号用共享 `SignalGuard`**（`aqua_app/cli/signal_guard.{h,cpp}`）：第一次信号由本地 callback 执行 `runtime.stop()` +
   `ioc.stop()`；第二次信号同步排空日志后
-  `_Exit(128 + signal_number)`（SIGINT→130、SIGTERM→143、Windows SIGBREAK→149）。 独立 `signal_ioc`
+  `_Exit(128 + signal_number)`（SIGINT→130、SIGTERM→143、Windows SIGBREAK→149）。独立 `signal_ioc`
   保证第二次信号仍能派发；子进程回归覆盖优雅停止与强制退出。
 
 ## 3. 解析契约
@@ -94,7 +94,7 @@ return 退出码（见 §6.1）
 ### 3.2 解析顺序与短路
 
 1. cxxopts 先做 **语法解析**。未知选项、类型转换失败、缺值等由 cxxopts 抛异常，外层
-   `catch (const std::exception&)` 把 `format_exception_message(e)` 写 stderr，返回 `Error`。 这条路径 **不会自动打印完整
+   `catch (const std::exception&)` 把 `format_exception_message(e)` 写 stderr，返回 `Error`。这条路径 **不会自动打印完整
    help**。
 2. `--help` / `-h`：打印 `options.help()` 后返回 `Help`。
 3. `--version`：打印版本行后返回 `Version`。
@@ -117,7 +117,7 @@ return 退出码（见 §6.1）
   aqua_client <AQUA_CLIENT_CLI_VERSION> (<AQUA_GIT_HASH>)
   ```
 
-  版本来自根 `CMakeLists.txt` 的 `AQUA_VERSION`；`AQUA_GIT_HASH` 在 configure 时探测， 工作区有已跟踪文件改动时带 `-dirty`
+  版本来自根 `CMakeLists.txt` 的 `AQUA_VERSION`；`AQUA_GIT_HASH` 在 configure 时探测，工作区有已跟踪文件改动时带 `-dirty`
   ，无 git 时为 `unknown`。详见
   [build_and_release.md](build_and_release.md) §5。
 - help/version 都写 **stdout**，成功退出 0。
@@ -150,7 +150,7 @@ return 退出码（见 §6.1）
 - server 先 INPUT、后 OUTPUT；client 只列 OUTPUT。
 - `*` 标记该方向的系统默认设备；`default format` 取不到时打印
   `unavailable (<audio_error_name>)`。
-- 设备管理器不可用（例如无音频后端的平台）时写 stderr 并返回 `Error`（退出 1）， 不是空列表成功。
+- 设备管理器不可用（例如无音频后端的平台）时写 stderr 并返回 `Error`（退出 1），不是空列表成功。
 
 ## 4. 主循环
 
@@ -200,7 +200,7 @@ SignalGuard 信号线程（独立 signal_ioc）
   └─ 第一次优雅停止；第二次 _Exit
 ```
 
-`poll_control()` 每拍依次执行：错误驱动恢复 → resync 检查 → 默认设备跟随 → 到期设备 快照决策 → 几何地板校正，然后给出结论：
+`poll_control()` 每拍依次执行：错误驱动恢复 → resync 检查 → 默认设备跟随 → 到期设备快照决策 → 几何地板校正，然后给出结论：
 
 | 结论           | 含义            | CLI 动作                                                  |
 |----------------|-----------------|-----------------------------------------------------------|
@@ -208,11 +208,11 @@ SignalGuard 信号线程（独立 signal_ioc）
 | `StopDegraded` | 网络/控制面死亡 | `terminal_failure = true`，`client.stop()` + `ioc.stop()` |
 | `StopFatal`    | 播放候选链耗尽  | 同上                                                      |
 
-- 控制线程等待用 `wait_control_wake(分片 ≤50ms)`：周期 tick、事件唤醒、stop 请求 三者都能在 ≤50ms 内被观察到；设备错误恢复不必等满
+- 控制线程等待用 `wait_control_wake(分片 ≤50ms)`：周期 tick、事件唤醒、stop 请求三者都能在 ≤50ms 内被观察到；设备错误恢复不必等满
   500ms。
 - 控制线程里会打印耗时 ≥5ms 的 poll（debug），但设备枚举/切换本身已经不在网络 ioc 上。
 - CLI 的 `--packet-trace` 打开而日志级别不到 trace 时，启动期发一条 warn（行被过滤掉）。
-- CLI **不做自动重连**：`Degraded`/`Fatal` 是终态，重连属于 App/GUI 层的会话编排 （Android App
+- CLI **不做自动重连**：`Degraded`/`Fatal` 是终态，重连属于 App/GUI 层的会话编排（Android App
   的做法见 [android.md](android.md)）。
 
 ### 4.3 控制/诊断节奏
@@ -342,7 +342,7 @@ SignalGuard 信号线程（独立 signal_ioc）
   `invalid --default-codec: expected pcm|opus`）；Core 校验错误统一以
   `invalid --server-ip/--server-port: ...`、`invalid --client-name: ...` 转译。
 - 运行时错误用 spdlog（默认 stdout，可 tee 到文件）； **不要假设它会出现在 stderr**。
-- Windows 控制台在解析前调用 `configure_console_utf8()`，独立检查 stdout/stderr；只要其中 一个接控制台就设置 UTF-8
+- Windows 控制台在解析前调用 `configure_console_utf8()`，独立检查 stdout/stderr；只要其中一个接控制台就设置 UTF-8
   输出代码页，stdin 输入代码页单独处理。重定向到文件/管道时不影响 UTF-8 字节流。系统错误与异常文本先经
   `format_system_error_message()` /
   `format_exception_message()` 归一化，不直接记录 ACP 的 `.message()` / `.what()`。
@@ -355,23 +355,23 @@ SignalGuard 信号线程（独立 signal_ioc）
   `event=cli.playback_options ...`，列出播放参数最终值、`startup_target_explicit`、
   `stall_gate_source` 与 `adaptive`。
 - 后者是“参数到底生效没有”的启动期答案， **有意不受 JB 调试宏门控**；Release 现场也能用。
-- 只有 `startup_target_explicit` 保留来源语义：显式传 `--startup-target-ms` 时为 true， 用于 fixed-target 模式下警告
+- 只有 `startup_target_explicit` 保留来源语义：显式传 `--startup-target-ms` 时为 true，用于 fixed-target 模式下警告
   startup target 会被忽略；其余旋钮不再记录 CLI/default 来源后缀。
 - 固定 target 生效时连接期另打一行 `event=client.playout_fixed_target`
   （`source=ms`、`fixed_target_ms`、解析后的槽数、T_max/初始 target）。
-- `--packet-trace` 的行是 trace 级；级别不够时只有启动 warn（`event=cli.trace_filtered`）， 不会静默“开了没输出”。
+- `--packet-trace` 的行是 trace 级；级别不够时只有启动 warn（`event=cli.trace_filtered`），不会静默“开了没输出”。
 
 ## 8. 已知偏差与文档口径
 
-1. **（已修正）server 终态退出码**：Degraded / capture Fatal 现在与 client 一样返回 1； 脚本可继续使用退出码判断（§6.1）。
+1. **（已修正）server 终态退出码**：Degraded / capture Fatal 现在与 client 一样返回 1；脚本可继续使用退出码判断（§6.1）。
 2. **（已修正）`--startup-target-ms` help 文案**：已改为“只抬高起步 target、
    不是持续硬下限”，与行为一致（[configuration.md](configuration.md) §10.7）。
 3. **（已修正）`event=cli.playback_options` 来源后缀**：parser 现在显式置位 capacity / startup_target，显式传参不再打印
    `default`。
-4. **诊断行是 info 级、逐包 trace 是 trace 级**：如果日志级别设为 warn/error，长跑时 看不到每秒指标；这不是故障。
+4. **诊断行是 info 级、逐包 trace 是 trace 级**：如果日志级别设为 warn/error，长跑时看不到每秒指标；这不是故障。
 5. **（已修正）`--request-codec` / `--request-packet-ms` help 文案**：原 `--request-codec`
-   写“第二个 codec 只有在帧几何不变时才可能”，`--request-packet-ms` 写“必须与服务端打包 时长一致”，都与当前服务端
-   `per_stream_packet_duration = true`（可按流服务不同打包 时长）矛盾。现已统一为“握手偏好/能力协商，服务端按能力裁决；能力允许时可服务不同
+   写“第二个 codec 只有在帧几何不变时才可能”，`--request-packet-ms` 写“必须与服务端打包时长一致”，都与当前服务端
+   `per_stream_packet_duration = true`（可按流服务不同打包时长）矛盾。现已统一为“握手偏好/能力协商，服务端按能力裁决；能力允许时可服务不同
    时长”，实际值以 `event=client.stream_negotiated` 为准。
 
 ## 9. 关联文档

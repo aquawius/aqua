@@ -11,8 +11,8 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%20%C2%B7%20Android-0078D4)
 [![GitHub stars](https://img.shields.io/github/stars/aquawius/aqua?style=social)](https://github.com/aquawius/aqua)
 
-Aqua 是一个低延迟的局域网音频串流系统。 **Server** 采集一路声音（系统输出混音 loopback， 或麦克风），通过 UDP 发给同一局域网内的一台或多台
-**Client**，由它们实时播放。控制面是 自有的轻量二进制 TCP 协议；音频面是 RTP 风格的 UDP datagram。PCM 原样传输，不做隐式转码；
+Aqua 是一个低延迟的局域网音频串流系统。 **Server** 采集一路声音（系统输出混音 loopback，或麦克风），通过 UDP 发给同一局域网内的一台或多台
+**Client**，由它们实时播放。控制面是自有的轻量二进制 TCP 协议；音频面是 RTP 风格的 UDP datagram。PCM 原样传输，不做隐式转码；
 Opus 可以按会话/流协商。
 
 ## 平台支持
@@ -50,7 +50,7 @@ cmake --preset windows-x64-release
 cmake --build --preset windows-x64-release --parallel
 ```
 
-构建产物在 `cmake_build/` 下。`--help` 列出全部参数；`--list-devices` 枚举每个程序能看到的 音频设备。
+构建产物在 `cmake_build/` 下。`--help` 列出全部参数；`--list-devices` 枚举每个程序能看到的音频设备。
 
 ### 运行
 
@@ -73,9 +73,9 @@ cmake --build --preset windows-x64-release --parallel
 
 ### 桌面 GUI
 
-`aqua_client_gui` / `aqua_server_gui`（Dear ImGui + SDL3）与 CLI 用同一组桌面 preset 构建。 客户端提供连接、播放设备选择、流请求（编码/打包时长/Opus
-码率）、9 个毫秒播放参数、 设备/端点调节、诊断与实时日志；服务端提供服务参数（端口 / 绑定 / 采集设备 / 默认编码 /
-毫秒打包时长 / 会话）、会话列表与全量诊断。Linux/macOS 可以构建，但没有音频 后端时无法建立会话。
+`aqua_client_gui` / `aqua_server_gui`（Dear ImGui + SDL3）与 CLI 用同一组桌面 preset 构建。客户端提供连接、播放设备选择、流请求（编码/打包时长/Opus
+码率）、9 个毫秒播放参数、设备/端点调节、诊断与实时日志；服务端提供服务参数（端口 / 绑定 / 采集设备 / 默认编码 /
+毫秒打包时长 / 会话）、会话列表与全量诊断。Linux/macOS 可以构建，但没有音频后端时无法建立会话。
 
 ### Android App
 

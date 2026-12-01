@@ -7,15 +7,15 @@
 
 ## 1. 真相与文档
 
-- 源码和测试优先于任何文档、issue、旧分支或历史设计。文档与代码冲突时，先改代码或先改 文档，不允许两边长期并存。
-- 正式文档只写 `doc/`。旧文档树与设计草稿已删除， **不得再作为行为依据**； 不要在两处同时维护同一事实。
-- 新行为必须有实现位置、测试边界和文档语义。不要为了“看起来更稳”恢复已删除的旧组件、 旧 CLI 参数或旧 C API/Android 结构。
+- 源码和测试优先于任何文档、issue、旧分支或历史设计。文档与代码冲突时，先改代码或先改文档，不允许两边长期并存。
+- 正式文档只写 `doc/`。旧文档树与设计草稿已删除， **不得再作为行为依据**；不要在两处同时维护同一事实。
+- 新行为必须有实现位置、测试边界和文档语义。不要为了“看起来更稳”恢复已删除的旧组件、旧 CLI 参数或旧 C API/Android 结构。
 - 文档中的状态词只有 `CLOSED` / `OPEN` / `未启动`；`CLOSED` 必须有证据，`OPEN` 必须
   写明是未测、未达标还是用户接受的残余。见 [doc/status.md](doc/status.md)。
 
 ## 2. 仓库与提交规则
 
-- 一个主题一次提交。可以 `git add` / `git commit`； **绝不 push**，不要 tag、不要新建分支、 不要改写历史。只读命令（`status` /
+- 一个主题一次提交。可以 `git add` / `git commit`； **绝不 push**，不要 tag、不要新建分支、不要改写历史。只读命令（`status` /
   `log` / `diff` / `show`）不受限。
 - 提交前必须：
     - `git diff --check` 通过；
@@ -28,7 +28,7 @@
 ## 3. 文档授权
 
 - 旧文档树与设计草稿已按用户授权整体删除；不要再创建、恢复或引用它们。
-- 行为变更的 **文档同步属于授权范围**：改代码时同步更新 `doc/` 中受影响的事实， 尤其是 `configuration.md`（数值/语义）、
+- 行为变更的 **文档同步属于授权范围**：改代码时同步更新 `doc/` 中受影响的事实，尤其是 `configuration.md`（数值/语义）、
   `diagnostics.md`（字段/渲染）、
   `known_issues.md`（残余/重开条件）、`decisions.md`（冻结决策）。
 - 正式文档不应出现缺陷代号、内部任务编号、评审轮次、commit 史或私有环境信息（实验机 IP、 SSH、个人目录、临时日志路径）。历史结论压缩进
@@ -38,9 +38,9 @@
 
 完整说明见 [doc/architecture.md](doc/architecture.md)；以下是摘要。
 
-- **控制面 ≠ 数据面**：TCP 只承载 Connect/Disconnect/Keepalive；音频恒走 UDP。控制面死亡 是终态，core 不重连；重发起 = 新建
+- **控制面 ≠ 数据面**：TCP 只承载 Connect/Disconnect/Keepalive；音频恒走 UDP。控制面死亡是终态，core 不重连；重发起 = 新建
   runtime，属于 App/GUI 层。
-- **一个会话一套几何**：一个会话格式、一个采集时间线、一个 `AudioBlockRing`。每个客户端 流可以有自己的 codec /
+- **一个会话一套几何**：一个会话格式、一个采集时间线、一个 `AudioBlockRing`。每个客户端流可以有自己的 codec /
   打包时长，但采样率/声道/位深必须与会话一致；PCM 不重采样， Opus 只在采集侧做一次 SRC。
 - **服务端只有一条媒体分发路径**：采集 RT → 时间线 → 块环 → 每流切分/编码 → 队列 → pacing/分片/扇出。不要引入第二个
   packetizer producer 或第二套队列源。
@@ -52,23 +52,23 @@
 
 ## 5. RT 与生命周期不变量
 
-- **RT 契约**：capture/playback 回调内禁止 mutex/阻塞锁、动态分配、同步文件/网络 I/O、 睡眠等待业务条件、依赖另一个 RT
-  producer 的共享可变状态；允许 `memcpy`、原子操作、 有界计算、一次唤醒提示。
+- **RT 契约**：capture/playback 回调内禁止 mutex/阻塞锁、动态分配、同步文件/网络 I/O、睡眠等待业务条件、依赖另一个 RT
+  producer 的共享可变状态；允许 `memcpy`、原子操作、有界计算、一次唤醒提示。
 - **回调生命周期**：`start()` 成功后才可能有回调；`stop()` 返回后回调不可能再运行。 **禁止在 block/event 回调内调用 stop ()
   /start ()**（join 自身会死锁）；运行期错误只能经 event 回调置标志，由控制线程执行事务。
 - **runtime 一次性**：`Created → Starting → Running/Degraded → Stopping → Stopped`，
-  `Stopped` 后不能再次 `start()`。`Degraded` 是一次性终态；`Fatal` 是音频管理器终态， 由监督 tick 停 runtime。
+  `Stopped` 后不能再次 `start()`。`Degraded` 是一次性终态；`Fatal` 是音频管理器终态，由监督 tick 停 runtime。
 - **设备切换不是会话重建**：会话、格式、时间线、seq、块环/窗口内容都保留；允许 packet gap，禁止 seq/时间轴重置。采集侧钉住源丢失是严格
-  `Fatal`；播放侧允许候选链降级， 不主动静音。
+  `Fatal`；播放侧允许候选链降级，不主动静音。
 - **单一生产者/消费者**：采集时间线/块环一个 RT 写者；encode/send worker 各单线程； PacketStore 一生产者一消费者；每条
-  TxLane 一个外部生产者。所有队列有界且溢出策略明确， 不用队列深度换稳定性。
-- **媒体身份**：帧身份 = `(wire_ts − base_ts) / F`（u64，含亚槽余数）；wire seq 只做排序， 每内容 datagram 严格 +1；PT=98 零负载
+  TxLane 一个外部生产者。所有队列有界且溢出策略明确，不用队列深度换稳定性。
+- **媒体身份**：帧身份 = `(wire_ts − base_ts) / F`（u64，含亚槽余数）；wire seq 只做排序，每内容 datagram 严格 +1；PT=98 零负载
   marker 只注解源时钟，不占内容 seq、不进窗口。
 - **目标/速率/掩盖分离**：target 是慢变设定值，速率环只修缓慢漂移，缺口交给掩盖/重锚/ DropToTarget。loss **绝不**驱动 target
   上涨；conceal ≠ recovered audio。
-- **护栏**：target 不能顶到 capacity（`T_max = capacity − headroom`）；连续掩盖有毫秒上限； 播放头只由消费者推进；重锚只动消费者状态；高水位只认
+- **护栏**：target 不能顶到 capacity（`T_max = capacity − headroom`）；连续掩盖有毫秒上限；播放头只由消费者推进；重锚只动消费者状态；高水位只认
   `bl_ewma` + 确认拍。
-- **晚到通知**：异步回调/设备事件必须能识别所属 runtime/stream（generation、gate）， 不能触碰已销毁对象；stop 后晚到事件静默丢弃。
+- **晚到通知**：异步回调/设备事件必须能识别所属 runtime/stream（generation、gate），不能触碰已销毁对象；stop 后晚到事件静默丢弃。
 
 ## 6. 修改代码的工作顺序
 

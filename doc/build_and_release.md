@@ -2,7 +2,7 @@
 
 本文描述当前仓库真实的构建、打包与发版方式。权威来源是 `CMakeLists.txt`、
 `CMakePresets.json`、`vcpkg.json`、`aqua_core/CMakeLists.txt`、`aqua_app/CMakeLists.txt`、
-`aqua_app/aqua_android/build_android.ps1` 与 `.github/workflows/`；本文解释它们，不另造一套 参数。若与代码、CMake 或 CI
+`aqua_app/aqua_android/build_android.ps1` 与 `.github/workflows/`；本文解释它们，不另造一套参数。若与代码、CMake 或 CI
 冲突，一律以后者为准。
 
 平台边界先说清： **实际音频后端只有 Windows/WASAPI（采集 + 播放）和 Android/AAudio（仅播放）**。 Linux/macOS 的 preset
@@ -64,7 +64,7 @@ $env:ANDROID_NDK_HOME = "<ndk-root>"
 
 ### 2.1 vcpkg baseline
 
-`vcpkg.json` 的 `builtin-baseline` 是 **依赖图基线**，与同一文件里的项目 `version` 字段是两件 不同的事。基线一变，所有
+`vcpkg.json` 的 `builtin-baseline` 是 **依赖图基线**，与同一文件里的项目 `version` 字段是两件不同的事。基线一变，所有
 preset 的 `vcpkg_installed` 都要按新 ABI 重装/重编；换 Visual Studio 也会让编译器哈希变化，使二进制缓存整体失效。因此：
 
 - 基线更新应当是 **独立提交**，并在全部桌面 Debug/Release preset 上全量构建 + 全量 ctest 之后才能合并；
@@ -72,7 +72,7 @@ preset 的 `vcpkg_installed` 都要按新 ABI 重装/重编；换 Visual Studio 
 - 不要把 `vcpkg_installed/` 的内容当成可提交产物，也不要手工修补其中的文件。
 
 CI 使用 `.github/actions/setup-vcpkg` 的 files 二进制缓存，并在 Configure 成功后显式保存； Windows 与 Android 使用不同缓存
-key，Android 交叉编译还会复用 Windows host 依赖缓存。 这些是 CI 的加速手段，不改变依赖闭包。
+key，Android 交叉编译还会复用 Windows host 依赖缓存。这些是 CI 的加速手段，不改变依赖闭包。
 
 ## 3. Preset 与标准命令
 
@@ -120,14 +120,14 @@ ctest --test-dir cmake_build/windows-x64-debug --build-config Debug --output-on-
   `--build-config`/`-C`。
 - 测试的完整矩阵、并行运行与过滤方式见 [testing.md](testing.md)。
 - **不跑全库 clang-format。** `.clang-format` 只描述仓库既有风格（clang-format **22.1.3**，随 VS 18 的 LLVM 工具链安装，不在
-  PATH），不是统一改格式的开关：全库 格式化会打散手写 include 分组、注释断行与行尾对齐，破坏后续切片的可审性。只允许对
-  **单个文件**格式化，且先确认该文件零残余（`--output-replacements-xml` 输出为空） 再 `-i`：
+  PATH），不是统一改格式的开关：全库格式化会打散手写 include 分组、注释断行与行尾对齐，破坏后续切片的可审性。只允许对
+  **单个文件**格式化，且先确认该文件零残余（`--output-replacements-xml` 输出为空）再 `-i`：
   ```powershell
   & 'C:\Program Files\Microsoft Visual Studio\18\Professional\VC\Tools\Llvm\x64\bin\clang-format.exe' `
       --output-replacements-xml aqua_core/src/foo.cpp
   ```
   已知无法用配置消除的残余（不要为它们改代码）：空 braced-init `{}` 会被写成 `{ }`；
-  `ColumnLimit: 0` 下单行 enum 会被拆成多行；手工缩进的注释续行会被拉回代码缩进。 另外 `aqua_core/include/aqua/**`
+  `ColumnLimit: 0` 下单行 enum 会被拆成多行；手工缩进的注释续行会被拉回代码缩进。另外 `aqua_core/include/aqua/**`
   中仍有极少数文件是混合行尾，格式化前先统一行尾。
 
 Android 不走通用 preset 命令行，而是由脚本先构建 `aqua_capi`：
@@ -187,7 +187,7 @@ aqua/
 | `aqua_udp_impair`                                                                         | UDP 损伤代理工具                                                                                                          | host-only；`NOT ANDROID` 且 `AQUA_BUILD_APPS` 打开时构建；独立静态库，不链 core |
 | 各 `aqua_*_tests` / `aqua_capi_test` / `aqua_cli_contract_tests` / `aqua_udp_impair_test` | GTest 可执行                                                                                                              | 由 `AQUA_BUILD_TEST` 控制；C API 测试另需 `AQUA_BUILD_C_API`                    |
 
-采集与回放分属两个 core target：server 只编译采集，client 只编译回放，平台后端依赖不会传播 到另一端。GUI 与 CLI 都直链
+采集与回放分属两个 core target：server 只编译采集，client 只编译回放，平台后端依赖不会传播到另一端。GUI 与 CLI 都直链
 core；只有 Android/JNI 使用 `aqua_capi`。测试目标清单见
 [testing.md](testing.md)。
 
@@ -206,40 +206,40 @@ core；只有 Android/JNI 使用 `aqua_capi`。测试目标清单见
 | `AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG` | OFF  | 决策层日志；不在音频 RT 线程，但每包路径带锁格式化                                                          |
 
 组合约束在 configure 期强制：`AQUA_BUILD_C_API=ON` 需要 `AQUA_BUILD_CLIENT_CORE=ON`；
-`AQUA_BUILD_APPS=ON` 当前需要两端 core 同时开启，因为 `aqua_app` 无条件创建两个 CLI 目标， 开启测试时测试也链接两端 core。根
-`CMakeLists.txt` 对不满足的组合直接报 `FATAL_ERROR`； 默认选项与 Android preset 均满足上述约束。
+`AQUA_BUILD_APPS=ON` 当前需要两端 core 同时开启，因为 `aqua_app` 无条件创建两个 CLI 目标，开启测试时测试也链接两端 core。根
+`CMakeLists.txt` 对不满足的组合直接报 `FATAL_ERROR`；默认选项与 Android preset 均满足上述约束。
 
-平台后端按条件编入：WASAPI 仅 Windows，AAudio 仅 Android。Linux/macOS 可以 configure/build， 但 `create_capture()` /
+平台后端按条件编入：WASAPI 仅 Windows，AAudio 仅 Android。Linux/macOS 可以 configure/build，但 `create_capture()` /
 `create_playback()` 返回 `nullptr`：设备列表为空，无法建立可播放会话。
 
 ### 4.4 产物落在哪里
 
 - **静态 core 库**：留在各自 build 目录，不发布。
 - **`aqua_capi`**：固定输出到 `<build>/bin`。Ninja/单配置生成器是
-  `cmake_build/<preset>/bin/libaqua.so`；Visual Studio 多配置生成器自动加配置子目录， 即
+  `cmake_build/<preset>/bin/libaqua.so`；Visual Studio 多配置生成器自动加配置子目录，即
   `cmake_build/<preset>/bin/<Config>/aqua.dll`（测试 exe 也在同一目录）。
 - **CLI / GUI**：本地不覆盖输出目录时，Visual Studio 生成器按 target 目录落盘，例如
   `cmake_build/windows-x64-debug/aqua_app/Debug/aqua_server_cli.exe`；CI/Release 额外传
   `-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=<build>/bin`，因此统一落在 `bin/<Config>/`。
 - **测试可执行**：默认在各测试子目录下（如 `aqua_core/tests/audio/Debug/`）；`aqua_capi_test`
   按上面的固定 `bin` 规则输出。测试不进入发布包。
-- **Android native**：`cmake_build/android-arm64-{debug,release}/bin/libaqua.so`，脚本随后 拷到
+- **Android native**：`cmake_build/android-arm64-{debug,release}/bin/libaqua.so`，脚本随后拷到
   `app/src/{debug,release}/jniLibs/arm64-v8a/`；`libc++_shared.so` 放在
   `app/src/main/jniLibs/arm64-v8a/`。
 - **APK**：`aqua_app/aqua_android/app/build/outputs/apk/{debug,release}/app-*.apk`。
 - **CI 运行时 artifact**：Windows 的四个 exe + 运行时 DLL（Debug 另附指定 PDB），保留 7 天； Android 的 debug APK 与 release
   APK（CI checkout 没有签名材料，release 产物是 debug-signed）。
 - **Release 附件**：Windows 包 `aqua-<version>-windows-x64.zip`（四个 exe、运行时 DLL、
-  LICENSE、README.md、README_zh.md）；Android 正式包 `aqua-<version>-android-arm64.apk`； 各平台独立校验文件
+  LICENSE、README.md、README_zh.md）；Android 正式包 `aqua-<version>-android-arm64.apk`；各平台独立校验文件
   `SHA256SUMS-windows-x64`、`SHA256SUMS-android-arm64`。
 - **受限 Android 调试产物**：R8 mapping 位于
-  `aqua_app/aqua_android/app/build/outputs/mapping/release/mapping.txt`；未 strip 的 native 符号 位于
+  `aqua_app/aqua_android/app/build/outputs/mapping/release/mapping.txt`；未 strip 的 native 符号位于
   `cmake_build/android-arm64-release/bin/libaqua.so`。Release workflow 将两者作为独立 debug-symbols Actions artifact
   上传（保留 7 天），任一缺失即失败；它们不进入公开 Release。
 
 `cmake_build/`、根目录 `/release/`、`.workbuddy/`、`temp/`、Android 的 `keystore.properties` /
 `*.keystore` / `*.jks` 都在 `.gitignore` 中，不得提交；`build/`、`out/`、`cmake-build-*/`
-等普通构建目录规则保持不变。`compile_commands.json` 由 preset 生成，用于工具链分析， 不是构建输入。
+等普通构建目录规则保持不变。`compile_commands.json` 由 preset 生成，用于工具链分析，不是构建输入。
 
 ## 5. 版本来源
 
@@ -270,11 +270,11 @@ CMake 生成两个版本头：`<build>/include/aqua/version.h`（`AQUA_CORE_VERS
 
 Android **不消费 CMake 变量**：`app/build.gradle.kts` 直接读取根 `CMakeLists.txt` 里的
 `AQUA_VERSION` 字面量，按同一规则算 `versionName` 与
-`versionCode = major × 1_000_000 + minor × 1_000 + patch`。因此 Gradle 侧也没有第二个版本源。 正则只接受纯 `x.y.z`
+`versionCode = major × 1_000_000 + minor × 1_000 + patch`。因此 Gradle 侧也没有第二个版本源。正则只接受纯 `x.y.z`
 ；带预发布后缀的字符串会让 Gradle 解析失败，不会被静默截断。
 
 `AQUA_GIT_HASH` 在 **configure 时**探测：`git rev-parse --short HEAD`；工作区有 **已跟踪文件**
-改动时追加 `-dirty`（`--untracked-files=no`，所以 `temp/`、`.workbuddy/` 等未跟踪目录不会 触发）。改代码后不重新 configure，
+改动时追加 `-dirty`（`--untracked-files=no`，所以 `temp/`、`.workbuddy/` 等未跟踪目录不会触发）。改代码后不重新 configure，
 `--version` 里的哈希可能仍是旧值；需要准确哈希时重跑
 `cmake --preset`。
 
@@ -285,7 +285,7 @@ Android **不消费 CMake 变量**：`app/build.gradle.kts` 直接读取根 `CMa
   迭代的里程碑提交（alpha4 指向 P6a 之前的 1021 用例提交）。`0.5.0-alpha5` 指向毫秒口径收口与审计修复后的提交（1073/1073）。
   `0.5.0-alpha6` 是轻量 tag `d42baca`（2026-11-24），提交说明为
   `fix(playout): conceal sub-slot holes from pre-hole PCM`；Debug 与 Release 各 1091/1091（serial 与 `-j6` 并行）。它们都
-  **不参与构建**，也不改变任何产物版本； 不要从 tag 名推断代码里存在 alpha 版本字段——不存在。
+  **不参与构建**，也不改变任何产物版本；不要从 tag 名推断代码里存在 alpha 版本字段——不存在。
 - 正式发布只走 `v<x.y.z>`（§8）；预发布 tag 不带 `v` 前缀，不会命中 release workflow。版本字段和 tag 的发布约束见 §8。
 
 ## 6. Android 构建
@@ -360,7 +360,7 @@ cd aqua_app/aqua_android
 ### 6.3 Android 与测试的边界
 
 Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上不运行本仓库的 GTest。 C API 的版本/枚举/生命周期/配置装配/5
-组快照契约由 host 上的 `aqua_capi_test` 覆盖 （Windows 两个配置都开 `AQUA_BUILD_C_API`）；JNI 数值负载的装配与 Android 共用
+组快照契约由 host 上的 `aqua_capi_test` 覆盖（Windows 两个配置都开 `AQUA_BUILD_C_API`）；JNI 数值负载的装配与 Android 共用
 `aqua_capi_jni_config.h`，由同一测试覆盖。JNI 各分组的写入条数只有 Android 编译期
 `static_assert` 锁定，host 测试不执行 JNI 函数体。Android 的真实设备/路由行为只能靠
 真机手动验证，自动化覆盖情况见 [testing.md](testing.md)。
@@ -369,16 +369,16 @@ Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上�
 
 ### 7.1 CI（`.github/workflows/ci.yml`）
 
-- 触发方式： **手动 `workflow_dispatch`**，输入 `target` 为 `windows` / `android` / `all`。 不随 push/PR 自动运行。
+- 触发方式： **手动 `workflow_dispatch`**，输入 `target` 为 `windows` / `android` / `all`。不随 push/PR 自动运行。
 - Windows job（`windows-2025-vs2026`）：Debug 与 Release 各 configure → build → `ctest`； vcpkg host 依赖只装一次，第二个配置复用缓存。产物是运行时
-  artifact（默认保留 7 天）， 不是 GitHub Release。
+  artifact（默认保留 7 天），不是 GitHub Release。
 - Android job：构建两种配置的 native 库（`build_android.ps1 -CleanVcpkg`），再
   `assembleDebug` / `assembleRelease`；CI checkout 没有 keystore，release APK 是 debug-signed。产物为两个 APK artifact（7
   天）。
 - **CI 只跑 Windows 与 Android。** 没有 Linux/macOS job；Android job 不跑 ctest。
 - CI 使用 `-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=<workspace>/<build>/bin` 与
   `-DVCPKG_APPLOCAL_DEPS=ON`，所以 CI 的 exe/DLL 统一在 `bin/<Config>/`，运行时 DLL 就在 exe 旁边。
-- CI 的 `cmake --build --preset ... --parallel` 与 `ctest --preset ...` 和本地 preset 命令 一致；差异只在生成器版本、缓存与输出目录覆盖。
+- CI 的 `cmake --build --preset ... --parallel` 与 `ctest --preset ...` 和本地 preset 命令一致；差异只在生成器版本、缓存与输出目录覆盖。
 
 ### 7.2 Release（`.github/workflows/release.yml`）
 
@@ -391,21 +391,21 @@ Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上�
   `aqua-<version>-windows-x64.zip`（四个 exe、运行时 DLL、LICENSE 与两份 README）。
 - Android job：正式发版要求 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、
   `ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`、`ANDROID_CERT_SHA256` 全部存在；先还原
-  `release.keystore` 与 `keystore.properties`，再构建 release native 库并 `assembleRelease`。 缺失任一 secret 直接失败，不回退
+  `release.keystore` 与 `keystore.properties`，再构建 release native 库并 `assembleRelease`。缺失任一 secret 直接失败，不回退
   debug 签名，也不发布 `-debug-signed` 资产。
-  `ANDROID_CERT_SHA256` 必须是签名证书 SHA-256 的 **64 位十六进制字符**（不带冒号或空白）； 格式错误直接失败。构建后由
+  `ANDROID_CERT_SHA256` 必须是签名证书 SHA-256 的 **64 位十六进制字符**（不带冒号或空白）；格式错误直接失败。构建后由
   Android SDK build-tools 的 `apksigner verify --print-certs`
   校验证书，缺失证书摘要或与 secret 不匹配也直接失败；公开产物为
   `aqua-<version>-android-arm64.apk`。
 - Windows 与 Android 在各自 artifact 中生成 SHA-256 校验文件，文件名分别为
   `SHA256SUMS-windows-x64`、`SHA256SUMS-android-arm64`，内容使用 `sha256  文件名` 格式。
-- R8 `mapping.txt` 与未 strip `libaqua.so` 仅上传到受限 debug-symbols Actions artifact， 路径见 §4.4；找不到即失败，不进入公开
+- R8 `mapping.txt` 与未 strip `libaqua.so` 仅上传到受限 debug-symbols Actions artifact，路径见 §4.4；找不到即失败，不进入公开
   Release。
 - `publish` job 只显式下载两个平台的公开 artifact（不会下载 debug-symbols），使用当前
   `actions/attest-build-provenance` 对 ZIP、APK 与两份校验文件生成 build provenance attestation，再创建 GitHub Release
   并自动生成 release notes。
-- **checkout 的是 `github.sha`，不是 tag 对象**：tag push 时它就是 tag 指向的 commit； 手动 dispatch 时它是所选分支/提交的
-  HEAD。两个构建 job 都会先解析 tag 指向的 commit， 并验证 checked-out HEAD 与它精确一致；手动重跑发版必须选择对应 tag
+- **checkout 的是 `github.sha`，不是 tag 对象**：tag push 时它就是 tag 指向的 commit；手动 dispatch 时它是所选分支/提交的
+  HEAD。两个构建 job 都会先解析 tag 指向的 commit，并验证 checked-out HEAD 与它精确一致；手动重跑发版必须选择对应 tag
   的提交作为 workflow ref。
 
 CI 注释里仍有 gRPC/protobuf 时代的文字（例如 Android host 依赖的说明），那是历史注释；
@@ -415,7 +415,7 @@ CI 注释里仍有 gRPC/protobuf 时代的文字（例如 Android host 依赖的
 
 发布前检查（全部通过才允许发版）：
 
-1. 版本号已更新：根 `CMakeLists.txt` 的 `AQUA_VERSION` 与 `vcpkg.json` 的 `version` 一致， 且为纯 `x.y.z`。
+1. 版本号已更新：根 `CMakeLists.txt` 的 `AQUA_VERSION` 与 `vcpkg.json` 的 `version` 一致，且为纯 `x.y.z`。
 2. 干净的提交上做全量构建：Windows Debug 与 Release 都 configure/build 成功，无新增 warning（以团队基线为准）。
 3. 两个 Windows 配置的全量 ctest 全绿；测试口径与当前基线见 [testing.md](testing.md)。
 4. CLI `--help` / `--version` / `--list-devices` 与 [configuration.md](configuration.md)、
@@ -424,7 +424,7 @@ CI 注释里仍有 gRPC/protobuf 时代的文字（例如 Android host 依赖的
 6. 在真实部署地址（含 NAT/端口映射）验证 UDP advertised endpoint；必要配置见
    [network.md](network.md) 与 [operations.md](operations.md)。
 7. Android 验证 native ABI、`libc++_shared.so`、正式签名与 release 打包，并在真机上点一次 “连接”；R8 相关问题只在真机加载路径暴露。正式
-   Release 的五个签名 secrets 必须齐全， 且 `ANDROID_CERT_SHA256` 与当前签名证书一致；workflow 会用 `apksigner` 实际复核。
+   Release 的五个签名 secrets 必须齐全，且 `ANDROID_CERT_SHA256` 与当前签名证书一致；workflow 会用 `apksigner` 实际复核。
 8. 发布产物目录不提交；`cmake_build/`、根目录 `/release/` 已被 gitignore。
 
 打 tag 与发版：
@@ -435,13 +435,13 @@ git push origin v0.5.0
 ```
 
 `v0.5.0` 是示例形式：release workflow 要求 tag 为 `v` + 纯 `x.y.z`，且与
-`AQUA_VERSION`、`vcpkg.json.version` 完全一致。push 后 workflow 验证 HEAD/tag commit， 构建 Windows Release 包与正式签名的
+`AQUA_VERSION`、`vcpkg.json.version` 完全一致。push 后 workflow 验证 HEAD/tag commit，构建 Windows Release 包与正式签名的
 Android release APK，然后创建 GitHub Release。
 
 **关于预发布 tag（`0.5.0-alpha1` … `0.5.0-alpha6`）：**
 
 - 它们是 **纯 tag / 内部里程碑，不是发布版本号**。alpha1/alpha3/alpha4 是附注 tag， alpha2 是轻量 tag；alpha4 指向 P6a 之前的
-  1021/1021 提交，alpha5 指向 毫秒口径收口与审计修复提交（1073/1073）。alpha6 是轻量 tag `d42baca`
+  1021/1021 提交，alpha5 指向毫秒口径收口与审计修复提交（1073/1073）。alpha6 是轻量 tag `d42baca`
   （2026-11-24），提交说明为 `fix(playout): conceal sub-slot holes from pre-hole PCM`； Debug 与 Release 各 1091/1091（serial
   与 `-j6` 并行）。
 - 它们都不带 `v` 前缀，`release.yml` 的 `tags: ["v*"]` 不会命中；即使手动 dispatch 这些 tag，版本校验要求
@@ -449,7 +449,7 @@ Android release APK，然后创建 GitHub Release。
 - 代码版本仍是 0.5.0；CMake 版本头、CLI `--version`、C API `aqua_version()`、Android
   `versionName` 与所有二进制里都没有 `alpha` 字段。
 - **正式发布只支持 `v<x.y.z>`**：tag 过滤与版本校验都不接受预发布后缀；预发布 tag 不触发 CI/Release。要自动发布 alpha/beta
-  需要同时改版本产生方式和 workflow， 属于独立变更；本文不猜测其行为。
+  需要同时改版本产生方式和 workflow，属于独立变更；本文不猜测其行为。
 
 ## 9. 常见构建问题
 
@@ -465,19 +465,19 @@ Android release APK，然后创建 GitHub Release。
 
 ## 10. 已知构建/发布约束
 
-1. **generator 字符串与 VS 大版本绑定。** preset 写死 `Visual Studio 18 2026`；换到其他 大版本必须同步改
+1. **generator 字符串与 VS 大版本绑定。** preset 写死 `Visual Studio 18 2026`；换到其他大版本必须同步改
    `CMakePresets.json`，否则 configure 直接找不到生成器。
 2. **CMake 下限是 4.2。** CI 钉 4.4.5 是为了稳定 vcpkg ABI 哈希；本地低于 4.2 不能配置。
 3. **vcpkg baseline / VS 更新会让二进制缓存整体失效。** 依赖 ABI 由编译器哈希参与，换 VS 或换 baseline
    都应按全量重建处理；不要在两轮里分别改这两件事，也不要只重建一个配置。
-4. **Debug 的三个日志宏会破坏 RT 契约或增加每包开销。** 它们只能在 Debug preset 中用于 短时复现；Release preset 全部关闭。不要用
+4. **Debug 的三个日志宏会破坏 RT 契约或增加每包开销。** 它们只能在 Debug preset 中用于短时复现；Release preset 全部关闭。不要用
    Debug 的 RT 日志跑性能基线。
-5. **Linux/macOS 只是构建骨架。** 没有采集/播放后端，CLI/GUI 可构建但设备为空；不要把它 写成“支持 Linux/macOS 音频”。
+5. **Linux/macOS 只是构建骨架。** 没有采集/播放后端，CLI/GUI 可构建但设备为空；不要把它写成“支持 Linux/macOS 音频”。
 6. **Android 构建脚本是 Windows 宿主脚本。** NDK strip 路径按 `windows-x86_64` 定位；
-   `ANDROID_NDK_HOME` 未传播到子进程时会直接失败。`-Skip*` 不会清理旧 jniLibs，JNI 变更后 必须两个 flavor 都重建。
-7. **本地 release APK 可能明确使用 debug 签名。** 没有 `keystore.properties`/keystore 时 本地构建仍成功，但产物只适合内测；普通
+   `ANDROID_NDK_HOME` 未传播到子进程时会直接失败。`-Skip*` 不会清理旧 jniLibs，JNI 变更后必须两个 flavor 都重建。
+7. **本地 release APK 可能明确使用 debug 签名。** 没有 `keystore.properties`/keystore 时本地构建仍成功，但产物只适合内测；普通
    CI artifact 同样可能是 debug-signed。正式 Release workflow 要求五个签名 secrets 齐全，并强制 `apksigner` 校验证书
-   SHA-256； 缺失、格式错误或证书不匹配即失败，不发布 debug 签名回退资产。
+   SHA-256；缺失、格式错误或证书不匹配即失败，不发布 debug 签名回退资产。
 8. **Android 没有自动化测试入口。** preset 关闭 tests，也没有 test preset；host 的 C API 测试不执行 Android 运行时/JNI。不要把“APK
    构建成功”当成“Android 行为已测试”。
 9. **CI 覆盖不是全平台。** 只有 Windows 与 Android job；Linux/macOS 配置、Android 测试、 GUI 交互都没有 CI 覆盖。
