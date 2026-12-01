@@ -59,8 +59,17 @@ void ServerRuntime::on_capture_event(const audio::AudioStreamEvent& event) noexc
     // 状态机缺陷，对称 client 侧 on_playback_event 的 Switching gate，
     // 见 doc/devices_and_switching.md §5.1）。新流事务窗口内的真实错误
     // 由 silent_death 兜底（Running && !is_running -> 下一 tick 恢复）。
-    if (capture_manager_ != nullptr
-        && capture_manager_->state() == audio::CaptureSwitchState::Switching) {
+    // 判空与读状态必须在 lifecycle_mutex_ 内：capture_manager_ 是 start()/stop()
+    // 在锁下 make_unique/reset 的 unique_ptr，事件线程锁外读它与重启并发是数据
+    // 竞争（与 service_capture_switching 的锁纪律同一理由）。state() 本身是无锁
+    // 原子读，锁内调用不引入新的锁序。
+    bool switching = false;
+    {
+        std::lock_guard lock(lifecycle_mutex_);
+        switching = capture_manager_ != nullptr
+            && capture_manager_->state() == audio::CaptureSwitchState::Switching;
+    }
+    if (switching) {
         log_debug_fmt("event=server.capture_event_ignored error={} reason=switching pending=skipped",
             audio::audio_error_name(error));
         return;

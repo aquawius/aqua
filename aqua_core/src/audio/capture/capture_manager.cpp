@@ -512,9 +512,11 @@ bool CaptureManager::tick() noexcept
     if (!consume_follow_budget(std::chrono::steady_clock::now())) {
         // 跟随限速：**这次不跟了**，会话继续跑在当前设备上；
         // 额度在本窗口内保持耗尽，窗口滚过后自动恢复。
-        // 这里是唯一的"跟随失败"出口：不落 Fatal、不动错误预算。
-        last_switch_result_.store(
-            SwitchResult { SwitchOutcome::RolledBack, AudioError::BackendFailed }, std::memory_order_release);
+        // 这里是唯一的"跟随失败"出口：不落 Fatal、不动错误预算，也**不写
+        // last_switch_result_**——没有事务发生、流在当前设备上健康，写 RolledBack
+        // 会覆盖上一次真实切换的记录（playback 镜像只返回 unexpected，不写结果；
+        // 两端词汇必须一致，见 de8f19cf 的跨端统一口径）。证据在
+        // event=capture.follow_suppressed 日志里。
         return false;
     }
     (void)switch_to(std::nullopt);

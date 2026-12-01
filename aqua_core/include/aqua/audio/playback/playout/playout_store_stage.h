@@ -99,7 +99,8 @@ public:
     [[nodiscard]] std::size_t scratch_capacity_frames() const noexcept { return scratch_frames_; }
 
 private:
-    StorePlaybackResult passthrough(std::span<std::byte> output, std::uint64_t now_ns) noexcept;
+    StorePlaybackResult passthrough(std::span<std::byte> output, std::uint64_t now_ns,
+        bool feed_bl, RateLoopState loop_state) noexcept;
 
     PlayoutController* controller_ = nullptr;
     StorePlaybackConfig config_;

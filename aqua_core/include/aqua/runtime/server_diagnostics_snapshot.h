@@ -29,7 +29,9 @@ namespace aqua::diagnostics {
 
 struct ServerDiagnosticsSnapshot {
     // 诊断字段格式版本：字段改名/语义调整时递增。
-    static constexpr int kDiagFormat = 1;
+    // 2：直通高水位 EWMA 接通（关环/u16 会话 bl_ewma 由恒 0 变活值）；
+    //    服务端移除 last_audio_error（de8f19cf / 3226ce79 世代）。
+    static constexpr int kDiagFormat = 2;
 
     // ---- 生命周期 ----
     // 注：音频错误不是诊断快照字段（快照 = 组件状态，不承担错误传递）。

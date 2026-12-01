@@ -75,7 +75,7 @@ bool StorePlaybackStage::configure(PlayoutController& controller,
 }
 
 StorePlaybackResult StorePlaybackStage::passthrough(std::span<std::byte> output,
-    std::uint64_t now_ns) noexcept
+    std::uint64_t now_ns, bool feed_bl, RateLoopState loop_state) noexcept
 {
     StorePlaybackResult result;
     const auto pulled = controller_->pull(output, now_ns);
@@ -97,7 +97,9 @@ StorePlaybackResult StorePlaybackStage::passthrough(std::span<std::byte> output,
     // 超过重采样器上限的设备上它恒为 0，`high_water` 判据静默失效——而那是
     // 唯一常规的硬着陆（DropToTarget）触发源。这里用同一个滤波器（同一 τ、
     // 同一份 ewma 状态）只跑滤波，不改 ratio/积分器。
-    if (config_.sample_rate != 0) {
+    // feed_bl=false：溢出拍速率环已喂过本拍（update + note_bl_ewma），再喂会把
+    // τ 施加两次、高水位判据系统性过阻尼。
+    if (feed_bl && config_.sample_rate != 0) {
         const std::uint64_t now = now_ns != 0 ? now_ns : util::steady_now_ns();
         double dt_ms = config_.packet_ms > 0.0 ? config_.packet_ms : 10.0;
         if (last_pull_ns_ != 0 && now > last_pull_ns_) {
@@ -106,7 +108,7 @@ StorePlaybackResult StorePlaybackStage::passthrough(std::span<std::byte> output,
         last_pull_ns_ = now;
         const double lead_ms = static_cast<double>(controller_->lead_frames()) * 1000.0
             / static_cast<double>(config_.sample_rate);
-        actuator_.observe_bl(lead_ms, dt_ms);
+        actuator_.observe_bl(lead_ms, dt_ms, loop_state);
         controller_->note_bl_ewma_ms(actuator_.bl_ewma());
         diag_bl_ewma_.store(actuator_.bl_ewma(), std::memory_order_relaxed);
     }
@@ -126,7 +128,10 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
     if (!config_.rate_control || k > StreamResampler::kMaxFramesPerProcess) {
         // 重采样器单拍上限之外的 runtime callback 直接走 controller 直通；
         // 否则 resampler 会静默截断尾部，而 stage 仍报告满帧。
-        return passthrough(output, now_ns);
+        // 本路径速率环不跑：高水位 EWMA 由 passthrough 喂（门控口径与速率环一致）。
+        const auto loop_state = controller_->no_content() ? RateLoopState::Freeze
+            : rate_loop_state_for(controller_->state());
+        return passthrough(output, now_ns, true, loop_state);
     }
 
     // 时间步长与 controller 同时钟域（传入 now_ns）：第一拍/重置拍用标称包时长，
@@ -210,7 +215,8 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
         // 契约违例（后端给了意外的 k，或预算异常）：退回直通，绝不扩容。
         ++overflows_;
         accum_ = 0.0;
-        return passthrough(output, now_ns);
+        // 速率环本拍已喂 bl_ewma：passthrough 不得再喂（双喂 = τ 施加两次）。
+        return passthrough(output, now_ns, false, loop_state);
     }
 
     StorePlaybackResult result;

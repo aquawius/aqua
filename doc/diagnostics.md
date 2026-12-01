@@ -70,7 +70,9 @@ CLI 只对实际控制台设置 UTF-8 代码页；重定向到文件/管道时�
 ## 2. Client 快照分组
 
 字段契约在 `aqua_core/include/aqua/runtime/client_diagnostics_snapshot.h`，
-`kDiagFormat = 1`（`state{diag_format=1}`）；Server 快照使用同一格式版本。下面按子结构列字段与读法。
+`kDiagFormat = 2`（`state{diag_format=2}`）；Server 快照使用同一格式版本。
+v2 变更：直通高水位 EWMA 接通（关环/u16 会话 `bl_ewma` 由恒 0 变活值）、服务端移除
+`last_audio_error`、client net 块新增 `served=` 前导字段。下面按子结构列字段与读法。
 
 ### 2.1 生命周期与路由
 

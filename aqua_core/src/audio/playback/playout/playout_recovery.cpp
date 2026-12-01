@@ -300,14 +300,16 @@ std::uint64_t PlayoutController::restart_threshold_ns() const noexcept
 
 std::uint64_t PlayoutController::hold_cap_frames() const noexcept
 {
-    // hold_cap = min(capacity_ms − T_ms − F_ms, 200ms)，必须 < capacity−T，
+    // hold_cap = min(capacity_ms − T_ms − F_ms, 200ms)。常规几何下必须 < capacity−T，
     // 否则 hold 期 store floor 不动而新内容持续到达会越窗。换算成帧（按当前采样率）。
     //
     // 下界是**一个包**：几何只够一槽余量时（ptime ≥ 20ms 时 headroom 折槽为 1，
     // T 顶到 T_max 就有 capacity−T−F == 0），裸 max(0,…) 会让 hold_cap = 0，
     // 于是 Starved 的第一拍就满足 `hold_frames_ >= hold_cap`，hold 语义整段消失：
     // 断流期间变成每拍 DropToTarget + epoch++，诊断量灌水且播放头反复回拨。
-    // 一拍的 hold 正好等于该几何下的余量（一个包），仍然是"不越窗"的上界。
+    // 该退化几何下 hold_cap == capacity−T == 一个包：第一拍 hold 正好吃掉唯一
+    // 余量、第二拍即 DropToTarget，仍不越窗（等界只在这一档出现，由
+    // DegenerateGeometryHoldStillHoldsOneBeat 钉住）。
     const auto pm = packet_ms();
     const auto target_ms = static_cast<double>(
         current_target_slots_.load(std::memory_order_relaxed)) * pm;

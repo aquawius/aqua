@@ -87,3 +87,22 @@ TEST(RateActuatorTest, ResetReturnsToUnity)
 }
 
 } // namespace
+
+// 直通路径 observe_bl 与 5 参 update 同门控：Freeze 拍不喂、Reset 拍重播种、
+// Normal 滤波。防止 hold/静默拍污染高水位 EWMA（passthrough 接通后的口径）。
+TEST(RateActuatorTest, ObserveBlMirrorsUpdateGating)
+{
+    RateActuator actuator;
+    actuator.observe_bl(/*lead=*/10.0, kDtMs, aqua::audio::RateLoopState::Normal);
+    EXPECT_DOUBLE_EQ(actuator.bl_ewma(), 10.0) << "首拍播种";
+
+    actuator.observe_bl(/*lead=*/30.0, kDtMs, aqua::audio::RateLoopState::Freeze);
+    EXPECT_DOUBLE_EQ(actuator.bl_ewma(), 10.0) << "Freeze 拍不得喂 EWMA";
+
+    actuator.observe_bl(/*lead=*/0.0, kDtMs, aqua::audio::RateLoopState::Reset);
+    EXPECT_DOUBLE_EQ(actuator.bl_ewma(), 0.0) << "Reset 拍重播种为落点水位";
+
+    actuator.observe_bl(/*lead=*/20.0, kDtMs, aqua::audio::RateLoopState::Normal);
+    EXPECT_GT(actuator.bl_ewma(), 0.0);
+    EXPECT_LT(actuator.bl_ewma(), 20.0) << "Normal 拍向新水位滤波";
+}

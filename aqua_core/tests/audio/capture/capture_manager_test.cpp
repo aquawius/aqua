@@ -760,9 +760,20 @@ namespace {
 
         // 第 4 次跟随被本窗口限速：不执行事务、不落 Fatal、不动错误预算。
         devices_ptr->set_default(AudioDeviceDirection::OUTPUT, AudioDeviceId("d2"));
+        const auto before = manager.last_switch_result();
         EXPECT_FALSE(manager.tick());
         EXPECT_EQ(manager.state(), CaptureSwitchState::Running)
             << "跟随限速不得升级为终态：音频还在当前设备上正常跑";
+        // 限速也不得伪造切换结果：写 RolledBack 会覆盖上一次真实切换的记录
+        // （playback 镜像限速时只返回 unexpected、不写结果；两端词汇必须一致）。
+        const auto after = manager.last_switch_result();
+        ASSERT_EQ(after.has_value(), before.has_value());
+        if (before) {
+            EXPECT_EQ(after->outcome, before->outcome);
+        }
+        if (after) {
+            EXPECT_NE(after->outcome, SwitchOutcome::RolledBack);
+        }
         manager.stop();
     }
 

@@ -327,6 +327,30 @@ TEST(ControlClientTest, KeepaliveReportsSessionGone)
     client.stop_keepalive();
 }
 
+TEST(ControlClientTest, CleanDisconnectStillSentAfterStopKeepalive)
+{
+    Fixture fixture;
+    ASSERT_TRUE(fixture.start());
+
+    net::ControlClient client;
+    ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
+    const auto result = client.connect("client-clean-stop", 0);
+    ASSERT_TRUE(result.has_value());
+    ASSERT_EQ(fixture.sessions.session_count(), 1u);
+
+    client.start_keepalive(result->session_id, std::chrono::milliseconds { 20 },
+        [](net::ControlClient::KeepaliveStatus) { });
+    client.stop_keepalive();
+
+    // 4052625a：stop_keepalive 的 abort 只用于中断在途探活等待，不是"连接已死"
+    // 锁存；不清掉的话其后所有 request（含干净 stop 的 best-effort Disconnect）
+    // 都会在 write_all_deadline 里失败，服务端只能等 reaper 超时删会话。
+    EXPECT_TRUE(client.disconnect(result->session_id))
+        << "stop_keepalive 之后的干净 Disconnect 必须仍能发出";
+    EXPECT_EQ(fixture.sessions.session_count(), 0u)
+        << "Disconnect 应让服务端即时删会话，而不是等 reaper";
+}
+
 TEST(ControlClientTest, StopKeepaliveInterruptsPendingReplyRead)
 {
     asio::io_context io;

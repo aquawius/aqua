@@ -104,11 +104,11 @@ TEST(SnapshotViewDiagnosticFormatTest, ClientAndServerStateRenderSchemaV1)
 {
     ClientDiagnosticsSnapshot client { };
     ClientSnapshotView client_view;
-    EXPECT_NE(client_view.render_state(client).find("diag_format=1"), std::string::npos);
+    EXPECT_NE(client_view.render_state(client).find("diag_format=2"), std::string::npos);
 
     ServerDiagnosticsSnapshot server { };
     ServerSnapshotView server_view(AudioCaptureSource::OUTPUT_LOOPBACK);
-    EXPECT_NE(server_view.render_state(server, 50000).find("diag_format=1"), std::string::npos);
+    EXPECT_NE(server_view.render_state(server, 50000).find("diag_format=2"), std::string::npos);
 }
 
 // capture 1s 行必须渲染时间线空洞（此前只有快照字段，1s 行看不到）：

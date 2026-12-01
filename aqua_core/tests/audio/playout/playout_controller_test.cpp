@@ -1812,6 +1812,53 @@ TEST(PlayoutControllerTest, DropToTargetOnHoldCapTimeout)
     EXPECT_EQ(c->forward_reanchors(), 0u) << "A≈H（真断流）不前跳";
 }
 
+// 退化几何（ptime ≥ 20ms、headroom 折槽为 1、T 顶到 T_max）：capacity−T−F == 0，
+// hold_cap 下界取一个包 → hold_cap == capacity−T == 唯一余量。第一拍 Starved 必须
+// 仍然 hold（修复前 hold_cap=0 → 第一拍即 DropToTarget，hold 语义整段消失），
+// 第二拍 hold_frames 吃满唯一余量 → DropToTarget。等界由本测试钉住。
+TEST(PlayoutControllerTest, DegenerateGeometryHoldStillHoldsOneBeat)
+{
+    constexpr std::uint32_t kDegF = 960; // 20 ms 槽 @48k
+    constexpr std::uint32_t kDegFB = 4;  // f32 单声道
+    PlayoutPolicyConfig policy;
+    policy.initial_target_ms = 60.0; // 顶到 T_max = capacity−1 槽 = 60ms
+    policy.reanchor_after_rejects = 1000;
+    policy.pcm_fill_ms = 0.0;
+    policy.late_reanchor_ms = 100.0;
+    // 容量 4 槽 = 80ms（PLAYOUT_MIN_CAPACITY_SLOTS）：capacity−T−F = 80−60−20 = 0，
+    // hold_cap 下界取一个包 → hold_cap == capacity−T == 唯一余量（1 槽）。
+    auto created = PlayoutController::create(4, kDegF, kDegFB, std::byte { 0 }, policy,
+        AudioEncoding::PCM_F32LE);
+    ASSERT_TRUE(created.has_value());
+    auto c = std::move(*created);
+    for (std::uint64_t s = 0; s <= 3; ++s) {
+        const auto mf = s * kDegF;
+        ASSERT_EQ(c->push(s, mf, static_cast<std::uint32_t>(mf), 0x1u,
+                  aqua::net::kRtpPayloadTypePcm,
+                  std::vector<std::byte>(static_cast<std::size_t>(kDegF) * kDegFB,
+                      static_cast<std::byte>((s + 1) & 0xFF)),
+                  s + 1),
+            aqua::net::PacketStorePushResult::Accepted);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kDegF) * kDegFB);
+    for (int i = 0; i < 3; ++i) {
+        (void)c->pull(out, 0); // 开播 P=H−T=1 槽，三拍抽干到 P=H=3840
+    }
+    ASSERT_EQ(c->playhead_media(), 3840u);
+
+    const auto beat1 = c->pull(out, 0);
+    EXPECT_EQ(beat1.state, PlayoutState::Starved) << "退化几何第一拍仍必须 hold";
+    EXPECT_EQ(c->playhead_media(), 3840u) << "hold 拍 P 不动";
+    EXPECT_EQ(beat1.silence_frames, kDegF) << "hold 拍交付满帧静音";
+    EXPECT_EQ(c->drop_events(), 0u) << "第一拍不得 DropToTarget（hold_cap=0 的旧病）";
+
+    const auto beat2 = c->pull(out, 0);
+    EXPECT_EQ(beat2.state, PlayoutState::DropToTarget) << "第二拍吃满唯一余量后 drop";
+    EXPECT_EQ(c->playhead_media(), 3840u - 3 * kDegF) << "drop 落点 P=H−T";
+    EXPECT_EQ(c->drop_events(), 1u);
+    EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HoldTimeout);
+}
+
 // producer OOW → DropToTarget。前向重锚：抽干态 OOW 必满足前向谓词（A≥floor+cap ⇒
 // A_frames>H+(cap−T)F）→ 落点 A_frames−T_frames=9600−576=9024（绕过 H clamp），
 // 不是旧 H−T=576（旧落点会让后续包永远 OOW → 锁死自激）。

@@ -31,6 +31,21 @@ void RateActuator::filter_bl(double lead_ms, double dt_ms) noexcept
     }
 }
 
+void RateActuator::observe_bl(double lead_ms, double dt_ms, RateLoopState state) noexcept
+{
+    // 与 5 参 update 同口径：Reset 拍落点即新基线（重播种），Freeze 拍（hold/
+    // 静默/预缓冲）不喂，其余 Normal 滤波。只动 EWMA，不碰 ratio/积分器。
+    if (state == RateLoopState::Reset) {
+        bl_ewma_ = lead_ms;
+        have_bl_ = true;
+        return;
+    }
+    if (state == RateLoopState::Freeze) {
+        return;
+    }
+    filter_bl(lead_ms, dt_ms);
+}
+
 double RateActuator::update(double lead_ms, double target_ms, double dt_ms) noexcept
 {
     if (!config_.enabled || dt_ms <= 0.0) {

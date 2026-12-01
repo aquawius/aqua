@@ -113,7 +113,9 @@ public:
     // 只维护 BL_ewma，不动 ratio / 积分器。供**直通路径**使用（关闭速率环、
     // 或单拍帧数超过重采样器上限）：高水位判据的输入只有这一个来源，直通时
     // 不喂就会让 `bl_ewma` 永久停在 0，HighWater 这条常规硬着陆路径静默失效。
-    void observe_bl(double lead_ms, double dt_ms) noexcept { filter_bl(lead_ms, dt_ms); }
+    // 门控口径与 5 参 update 一致：Reset 重播种、Freeze 不喂——hold/静默拍
+    // 不得污染高水位 EWMA；速率环已喂过的拍由调用方传 feed_bl=false 防双喂。
+    void observe_bl(double lead_ms, double dt_ms, RateLoopState state) noexcept;
 
     void set_config(const RateActuatorConfig& config) noexcept { config_ = config; }
 
