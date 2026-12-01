@@ -1,4 +1,5 @@
 #include "log_buffer.h"
+#include "aqua/logger/logger.h"
 
 #include <algorithm>
 #include <chrono>
@@ -195,6 +196,29 @@ std::uint64_t LogBuffer::version() const
     return version_;
 }
 
+void apply_log_runtime_settings(int gui_level, int capacity)
+{
+    // GUI 不提供 Trace：即使旧 ini 或别的入口写进 0，也夹到 Debug 再下发。
+    static int applied_level = -1;
+    const int level = std::max(gui_level, kGuiMinLogLevel);
+    if (level != applied_level) {
+        applied_level = level;
+        using aqua::LogLevel;
+        const LogLevel lv = (level == kLogDebug) ? LogLevel::Debug
+            : (level == kLogWarn)                ? LogLevel::Warn
+            : (level == kLogError)               ? LogLevel::Error
+                                                 : LogLevel::Info;
+        aqua::set_log_level(lv);
+    }
+
+    // 行数上限：改了就当场生效（缩小会裁掉最旧的行）。
+    static int applied_capacity = -1;
+    if (capacity != applied_capacity) {
+        applied_capacity = capacity;
+        log_buffer().set_capacity(static_cast<std::size_t>(
+            std::clamp(capacity, kLogCapacityMin, kLogCapacityMax)));
+    }
+}
 LogBuffer& log_buffer()
 {
     static LogBuffer buffer;

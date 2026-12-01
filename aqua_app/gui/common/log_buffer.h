@@ -109,6 +109,11 @@ private:
 // 进程级单例（UI 与 spdlog sink 共用）。首次调用时构造，生命周期跟进程。
 LogBuffer& log_buffer();
 
+// 每帧把 GUI 设置里的日志级别 / 行数下发给 core 与缓冲，只在变化时生效。
+// 两端 main.cpp 曾各有一份逐字相同的实现（static applied_* + 级别映射）。
+// gui_level 会先夹到 [kGuiMinLogLevel, kLogError]：GUI 不提供 Trace。
+void apply_log_runtime_settings(int gui_level, int capacity);
+
 } // namespace aqua::gui
 
 #endif // AQUA_APP_GUI_LOG_BUFFER_H

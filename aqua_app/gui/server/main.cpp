@@ -259,8 +259,6 @@ int main(int argc, char** argv)
     aqua::gui::Theme applied_theme = ui.appearance.theme;
     aqua::gui::Density applied_density = ui.appearance.density;
     float applied_rounding = ui.appearance.rounding;
-    int applied_log_level = -1;
-    int applied_log_capacity = -1;
     bool settings_open_last = false;
     Uint64 last_settings_save_ns = SDL_GetTicksNS();
 
@@ -299,26 +297,9 @@ int main(int argc, char** argv)
         }
         style.FontSizeBase = static_cast<float>(ui.appearance.font_size) / main_scale;
 
-        // GUI 不提供 Trace：即使旧 ini 或别的入口写进 0，也夹到 Debug 再下发。
-        const int gui_level = std::max(ui.log.min_level, aqua::gui::kGuiMinLogLevel);
-        if (gui_level != applied_log_level) {
-            applied_log_level = gui_level;
-            using aqua::LogLevel;
-            const LogLevel level = (gui_level == aqua::gui::kLogDebug) ? LogLevel::Debug
-                : (gui_level == aqua::gui::kLogWarn)                   ? LogLevel::Warn
-                : (gui_level == aqua::gui::kLogError)                  ? LogLevel::Error
-                                                                       : LogLevel::Info;
-            aqua::set_log_level(level);
-        }
-
-        // 日志行数上限：设置 → 外观 → 运行日志。改了就当场生效（缩小会裁掉最旧的
-        // 行）；日志面板只在“运行日志”tab 可见时才画，不能放在面板里下发。
-        if (ui.log_capacity != applied_log_capacity) {
-            applied_log_capacity = ui.log_capacity;
-            aqua::gui::log_buffer().set_capacity(static_cast<std::size_t>(std::clamp(
-                ui.log_capacity, aqua::gui::kLogCapacityMin,
-                aqua::gui::kLogCapacityMax)));
-        }
+        // 日志级别 / 行数：改了就下发，不用重启。实现两端共用
+        // （apply_log_runtime_settings；GUI 不提供 Trace）。
+        aqua::gui::apply_log_runtime_settings(ui.log.min_level, ui.log_capacity);
 
         ui.snapshot = aqua::gui::ServerSession::instance().poll();
         if (ui.quit_requested) {

@@ -349,30 +349,10 @@ int main(int, char**)
         // 除以 dpi_scale 让滑条读数 = 实际渲染像素（FontScaleDpi 会再乘回去）。
         style.FontSizeBase = static_cast<float>(ui.appearance.font_size) / main_scale;
 
-        // 日志级别：设置里的「级别」同时驱动 core 的 spdlog 级别——面板只收到
-        // 这一级以上的日志（否则选 Debug 也看不到 core 的 debug 行）。改了就
-        // 下发，不用重启。
-        static int applied_log_level = -1;
-        // GUI 不提供 Trace：即使旧 ini 或别的入口写进 0，也夹到 Debug 再下发。
-        const int gui_level = std::max(ui.log_min_level, aqua::gui::kGuiMinLogLevel);
-        if (gui_level != applied_log_level) {
-            applied_log_level = gui_level;
-            using aqua::LogLevel;
-            const LogLevel level = (gui_level == aqua::gui::kLogDebug) ? LogLevel::Debug
-                : (gui_level == aqua::gui::kLogWarn)                   ? LogLevel::Warn
-                : (gui_level == aqua::gui::kLogError)                  ? LogLevel::Error
-                                                                       : LogLevel::Info;
-            aqua::set_log_level(level);
-        }
-
-        // 日志行数上限：设置 → 外观 → 运行日志。改了就当场生效（缩小会裁掉最旧的
-        // 行）；日志面板只在"运行日志"tab 可见时才画，所以不能放在面板里下发。
-        static int applied_log_capacity = -1;
-        if (ui.log_capacity != applied_log_capacity) {
-            applied_log_capacity = ui.log_capacity;
-            aqua::gui::log_buffer().set_capacity(static_cast<std::size_t>(std::clamp(
-                ui.log_capacity, aqua::gui::kLogCapacityMin, aqua::gui::kLogCapacityMax)));
-        }
+        // 日志级别 / 行数：设置里的「级别」同时驱动 core 的 spdlog 级别——面板只收到
+        // 这一级以上的日志（否则选 Debug 也看不到 core 的 debug 行）。改了就下发，
+        // 不用重启。实现两端共用（apply_log_runtime_settings）。
+        aqua::gui::apply_log_runtime_settings(ui.log_min_level, ui.log_capacity);
 
         // 会话层 → UI：每帧取一次快照（互斥值拷贝，不阻塞）写进 UiState；
         // 刚连上时记一下时刻（状态栏 / 后续会话详情用）。
