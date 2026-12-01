@@ -63,7 +63,8 @@ int main(int argc, char** argv)
         asio::io_context ioc;
         auto server = std::make_shared<aqua::runtime::ServerRuntime>(ioc, cfg);
         if (!server->start()) {
-            aqua::log_fatal("event=cli.start_failed");
+            aqua::log_fatal_fmt("event=cli.start_failed err=\"{}\"",
+                aqua::log_quote(server->last_start_error()));
             return 1;
         }
 
@@ -184,32 +185,32 @@ int main(int argc, char** argv)
                         aqua::log_trace_fmt("event=cli.control_poll_tick state={}",
                             aqua::runtime::runtime_state_name(server->state()));
                     }
-                    if (server->state() == aqua::runtime::RuntimeState::Degraded) {
-                        terminal_failure.store(true, std::memory_order_relaxed);
-                        aqua::log_debug_fmt("event=cli.control_poll_terminal state={}",
-                            aqua::runtime::runtime_state_name(server->state()));
-                        server->stop();
-                        ioc.stop();
-                        return;
-                    }
-                    // capture 切换决策（doc/devices_and_switching.md §6：决策者 = CLI
-                    // control tick；决策表由 runtime 执行）：设备错误 -> restart 候选链；
-                    // FollowSystem 轮询默认设备变化并跟随；Fatal（链耗尽/预算超限）
-                    // 是唯一新增终止条件——无 capture 的会话无意义。
+                    // 一拍控制事务 + 终态裁决（poll_control，对称 client）：
+                    // 设备错误 -> restart 候选链；FollowSystem 轮询默认设备变化并跟随；
+                    // Degraded（后端内部错误）与 capture Fatal（链耗尽/预算超限）是终止条件。
                     // 设备枚举/切换事务是同步 WASAPI 调用（实测 9~15ms）。
                     // 它已不在网络线程上，但仍要有可观测的慢拍记录
                     // （与 client 的 cli.control_poll_slow 对称）。
                     const auto poll_started = std::chrono::steady_clock::now();
-                    const auto action = server->service_capture_switching();
+                    const auto verdict = server->poll_control();
                     if (const auto poll_us = std::chrono::duration_cast<std::chrono::microseconds>(
                             std::chrono::steady_clock::now() - poll_started)
                             .count();
                         poll_us >= 5000) {
                         aqua::log_debug_fmt("event=cli.control_poll_slow elapsed_us={}", poll_us);
                     }
-                    if (action == aqua::runtime::ServerRuntime::CaptureServiceAction::Fatal) {
+                    if (verdict != aqua::runtime::ServerRuntime::ControlPoll::Continue) {
                         terminal_failure.store(true, std::memory_order_relaxed);
-                        aqua::log_error("event=cli.capture_switch_fatal reason=fallback_chain_exhausted action=stopping");
+                        aqua::log_debug_fmt("event=cli.control_poll_terminal state={} reason={}",
+                            aqua::runtime::runtime_state_name(server->state()),
+                            server->last_terminal_error());
+                        if (verdict == aqua::runtime::ServerRuntime::ControlPoll::StopDegraded) {
+                            aqua::log_warn_fmt("event=cli.degraded reason=\"{}\"",
+                                aqua::log_quote(server->last_terminal_error()));
+                        } else {
+                            aqua::log_error_fmt("event=cli.capture_fatal reason=\"{}\"",
+                                aqua::log_quote(server->last_terminal_error()));
+                        }
                         server->stop();
                         ioc.stop();
                         return;

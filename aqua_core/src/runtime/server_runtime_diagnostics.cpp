@@ -16,7 +16,7 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     std::lock_guard lock(lifecycle_mutex_);
     aqua::diagnostics::ServerDiagnosticsSnapshot snapshot;
     snapshot.state = state_.load(std::memory_order_acquire);
-    snapshot.last_audio_error = last_audio_error_.load(std::memory_order_acquire);
+    snapshot.last_audio_error = last_audio_error();
     snapshot.capture_running = capture_running();
     snapshot.audio_format = effective_format_;
     snapshot.capture_format = capture_format_;

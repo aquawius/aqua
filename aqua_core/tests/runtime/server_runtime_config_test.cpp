@@ -853,3 +853,65 @@ TEST(ServerRuntimeLifecycleTest, ReaperTimerRemovesIdleSession)
     EXPECT_EQ(runtime->state(), aqua::runtime::RuntimeState::Running);
     runtime->stop();
 }
+
+TEST(ServerRuntimeErrorChannelTest, AudioErrorEpochFollowsLatchAndClear)
+{
+    asio::io_context io;
+    aqua::test::IoThread io_thread(io);
+    auto cfg = make_injected_runtime_config();
+    auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+    MockCapture* mock = nullptr;
+    ServerRuntimeTestAccess::set_capture(*runtime, make_mock_capture_manager(mock));
+    ASSERT_TRUE(runtime->start());
+
+    // 与 ClientRuntime 同一口径：值变化才递增纪元，同值重复不递增；
+    // 清零也是一次事件（轮询方能区分"从来没有错"与"刚恢复"）。
+    const auto e0 = runtime->audio_error_epoch();
+    EXPECT_EQ(runtime->last_audio_error(), aqua::audio::AudioError::None);
+
+    // 设备丢失（不是后端内部错误）只置待处理标志并记错误，不迁 Degraded。
+    mock->fire_event(aqua::audio::AudioError::DeviceDisconnected);
+    EXPECT_EQ(runtime->last_audio_error(), aqua::audio::AudioError::DeviceDisconnected);
+    const auto e1 = runtime->audio_error_epoch();
+    EXPECT_GT(e1, e0);
+
+    mock->fire_event(aqua::audio::AudioError::DeviceDisconnected);
+    EXPECT_EQ(runtime->audio_error_epoch(), e1) << "同值重复不得推进纪元";
+
+    // 设备丢失驱动 restart 事务，成功后错误清零（值语义：正在发生 -> 已恢复）。
+    const auto verdict = runtime->poll_control();
+    EXPECT_EQ(verdict, aqua::runtime::ServerRuntime::ControlPoll::Continue);
+    EXPECT_EQ(runtime->last_audio_error(), aqua::audio::AudioError::None);
+    EXPECT_GT(runtime->audio_error_epoch(), e1) << "清零也是一次事件";
+    runtime->stop();
+}
+
+TEST(ServerRuntimeErrorChannelTest, StartErrorAndPollVerdictAreQueryable)
+{
+    asio::io_context io;
+    aqua::test::IoThread io_thread(io);
+    auto cfg = make_injected_runtime_config();
+    cfg.tcp_port = 0;
+    {
+        auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+        EXPECT_FALSE(runtime->start());
+        EXPECT_EQ(runtime->state(), aqua::runtime::RuntimeState::Stopped);
+        const auto why = runtime->last_start_error();
+        EXPECT_NE(why.find("tcp_port_not_positive"), std::string::npos)
+            << "GUI/C API 需要能显示可行动的失败原因，实际=" << why;
+    }
+
+    // 非设备丢失的后端错误 -> Degraded -> StopDegraded（终态原因可查）。
+    auto good = make_injected_runtime_config();
+    auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, good);
+    MockCapture* mock = nullptr;
+    ServerRuntimeTestAccess::set_capture(*runtime, make_mock_capture_manager(mock));
+    ASSERT_TRUE(runtime->start());
+    EXPECT_EQ(runtime->poll_control(), aqua::runtime::ServerRuntime::ControlPoll::Continue);
+    mock->fire_event(aqua::audio::AudioError::BackendFailed);
+    EXPECT_EQ(runtime->poll_control(), aqua::runtime::ServerRuntime::ControlPoll::StopDegraded);
+    EXPECT_EQ(runtime->last_terminal_reason(),
+        aqua::runtime::ServerRuntime::TerminalReason::CaptureEventError);
+    EXPECT_NE(std::string(runtime->last_terminal_error()).size(), 0u);
+    runtime->stop();
+}

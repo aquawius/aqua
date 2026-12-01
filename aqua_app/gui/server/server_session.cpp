@@ -233,9 +233,6 @@ void ServerSession::worker_main_impl()
 {
     using aqua::runtime::RuntimeState;
     using aqua::runtime::ServerRuntime;
-    // CaptureServiceAction 是 ServerRuntime 的**嵌套**枚举（不是 runtime 命名空间
-    // 的成员），用别名省掉每处 ServerRuntime:: 前缀。
-    using CaptureAction = ServerRuntime::CaptureServiceAction;
 
     aqua::runtime::ServerRuntimeConfig config;
     {
@@ -339,26 +336,24 @@ void ServerSession::worker_main_impl()
             if (!rt) {
                 return;
             }
-            if (rt->state() == RuntimeState::Degraded) {
-                aqua::log_debug_fmt("event=gui.control_poll_terminal state={}",
-                    aqua::runtime::runtime_state_name(rt->state()));
+            // 一拍控制事务 + 终态裁决（poll_control，与 CLI 同一张决策表）：
+            // Degraded（后端内部错误）与 capture Fatal 是仅有的两个终止条件。
+            const auto verdict = rt->poll_control();
+            if (verdict != ServerRuntime::ControlPoll::Continue) {
+                aqua::log_debug_fmt("event=gui.control_poll_terminal state={} reason={}",
+                    aqua::runtime::runtime_state_name(rt->state()), rt->last_terminal_error());
                 // 终态必须让界面看见原因：只在日志里写一行、界面却翻回"已停止"，
                 // 用户会以为是自己点错了。publish 后 worker 的收尾会保留 Failed。
                 publish(ServerPhase::Failed,
-                    server_degraded_status(rt->last_audio_error()));
+                    verdict == ServerRuntime::ControlPoll::StopDegraded
+                        ? server_degraded_status(rt->last_audio_error())
+                        // 单条模板串：ui_strings 契约按 CJK 字面量计数，拼接会把
+                        // 一条文案拆成两条（ratchet 只准减少不准增加）。
+                        : std::format("采集设备不可恢复（{}），服务已停止；详见运行日志",
+                            rt->last_terminal_error()));
                 // 让 run() 继续跑：shutdown_on_io 会 join 本线程、停 runtime，并把
                 // UdpTransport::stop() posted 的 socket close 排空。直接 ioc->stop()
                 // 会让这些 close 任务永远不执行。
-                if (ioc) {
-                    asio::post(*ioc, [this] { shutdown_on_io(); });
-                }
-                return;
-            }
-            const auto action = rt->service_capture_switching();
-            if (action == CaptureAction::Fatal) {
-                aqua::log_error("event=gui.capture_switch_fatal reason=fallback_chain_exhausted action=stopping");
-                publish(ServerPhase::Failed,
-                    "采集设备不可恢复（候选链耗尽），服务已停止；详见运行日志");
                 if (ioc) {
                     asio::post(*ioc, [this] { shutdown_on_io(); });
                 }

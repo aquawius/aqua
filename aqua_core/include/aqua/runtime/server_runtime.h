@@ -22,6 +22,7 @@
 #include "aqua/runtime/server_runtime_config.h"
 #include "aqua/session/session_manager.h"
 
+#include <utility>
 #include <asio.hpp>
 
 #include <array>
@@ -57,15 +58,51 @@ public:
     bool start();
     void stop() noexcept;
 
+    // 最近一次 start() 失败的人类可读原因（成功启动时清空）。与 ClientRuntime
+    // 同形：GUI/C API 用它把"启动失败（详见运行日志）"换成可行动的一句话。
+    [[nodiscard]] std::string last_start_error() const noexcept
+    {
+        try {
+            std::lock_guard lock(lifecycle_mutex_);
+            return start_error_;
+        } catch (...) {
+            return { };
+        }
+    }
+
     [[nodiscard]] std::size_t session_count() const noexcept { return sessions_ ? sessions_->session_count() : 0; }
     [[nodiscard]] RuntimeState state() const noexcept
     {
         return state_.load(std::memory_order_acquire);
     }
+    // 当前音频错误（错误通道，不属于诊断快照）：None = 当前无未恢复错误。
+    // 值语义与 ClientRuntime 完全一致：成功的恢复事务清零，RetryPending 不清零。
     [[nodiscard]] audio::AudioError last_audio_error() const noexcept
     {
-        return last_audio_error_.load(std::memory_order_acquire);
+        return static_cast<audio::AudioError>(
+            audio_error_state_.load(std::memory_order_acquire) & kAudioErrorMask);
     }
+    // 错误事件纪元：值每次变化（置新值 / 清零）递增；同值重复不递增。
+    // 轮询方以 epoch 变化检测事件，配合 last_audio_error() 读当前值——
+    // 同时能看到"新错误"和"已恢复"（epoch 变 + None）。
+    [[nodiscard]] std::uint64_t audio_error_epoch() const noexcept
+    {
+        return audio_error_state_.load(std::memory_order_acquire) >> kAudioErrorEpochShift;
+    }
+
+    // 运行期非用户停止的原因。只用于 UI 短文案；不改变生命周期。
+    // 与 ClientRuntime::TerminalReason 同形（值域按服务端成因填）。
+    enum class TerminalReason : std::uint8_t {
+        None = 0,
+        CaptureEventError, // 后端内部错误 -> Degraded
+        CaptureFatal, // 候选链耗尽 / 重试预算超限 -> Fatal
+    };
+    [[nodiscard]] TerminalReason last_terminal_reason() const noexcept
+    {
+        return terminal_reason_.load(std::memory_order_acquire);
+    }
+    // UI 短文案；None 返回空串。
+    [[nodiscard]] const char* last_terminal_error() const noexcept;
     [[nodiscard]] std::uint64_t frames_encoded() const noexcept { return dispatcher_.frames_encoded(); }
     [[nodiscard]] std::uint64_t frames_broadcast() const noexcept { return dispatcher_.frames_broadcast(); }
     // 数据面**绑定成功**的族（语义与 `UdpServer::served_families()` 一致：`bind()` 是唯一
@@ -118,6 +155,16 @@ public:
     // 无生产者，client 感知为一次普通网络抖动（JB 饥饿路径吸收）。
     CaptureServiceAction service_capture_switching() noexcept;
 
+    // 一拍控制事务 + 终态裁决（对称 ClientRuntime::poll_control）：
+    // 先跑 service_capture_switching()，再判 Degraded / capture Fatal。
+    // 裁决只给结论，不执行 stop——各前端停自己的 io_context 并退出。
+    enum class ControlPoll : std::uint8_t {
+        Continue = 0,
+        StopDegraded,
+        StopFatal,
+    };
+    ControlPoll poll_control() noexcept;
+
     // 一次性聚合诊断快照（字段契约见 aqua/runtime/server_diagnostics_snapshot.h）。
     // CLI 日志与 C API / GUI 前端共用；各字段为原子近似读值，任意线程可调用。
     [[nodiscard]] aqua::diagnostics::ServerDiagnosticsSnapshot take_diagnostics_snapshot() const noexcept;
@@ -127,6 +174,9 @@ private:
 
     struct ReapState;
 
+    // 错误通道维护：置位新错误 / 恢复清零，值变化时递增纪元（见 audio_error_state_）。
+    void latch_audio_error(audio::AudioError error) noexcept;
+    void clear_audio_error() noexcept;
     void on_capture_block(const audio::AudioBlock& block) noexcept;
     void record_resample_progress(std::span<const std::byte> input,
         std::size_t input_frame_bytes, audio::SampleRateConverter::Progress progress) noexcept;
@@ -219,7 +269,19 @@ private:
     std::shared_ptr<ReapState> reap_state_;
     mutable std::mutex lifecycle_mutex_;
     std::atomic<RuntimeState> state_ { RuntimeState::Created };
-    std::atomic<audio::AudioError> last_audio_error_ { audio::AudioError::None };
+    // 错误通道：低 8 位 error、高位 epoch（与 ClientRuntime 同一口径，单次 CAS 发布，
+    // 轮询方一次读取即可得到"新错误 + 新纪元"，不会读到新错误配旧 epoch）。
+    std::atomic<std::uint64_t> audio_error_state_ { 0 };
+    static constexpr int kAudioErrorEpochShift = 8;
+    static constexpr std::uint64_t kAudioErrorMask = 0xFFu;
+    // 避免静默截断成另一个错误码（C API 的 aqua_audio_error_name 也会跟着错）。
+    static_assert(static_cast<std::uint64_t>(std::to_underlying(audio::AudioError::BackendFailed))
+            <= kAudioErrorMask,
+        "AudioError 值必须 <= kAudioErrorMask（低 8 位），否则 epoch 打包会静默截断");
+    // 终态原因（poll_control 写，UI 轮询读）。
+    std::atomic<TerminalReason> terminal_reason_ { TerminalReason::None };
+    // start() 失败原因（lifecycle_mutex_ 守护；成功启动时清空）。
+    std::string start_error_;
     // capture 设备错误待处理标志（doc/devices_and_switching.md §5.3 路径 1）：
     // on_capture_event（backend event 线程）只置位，restart 事务由
     // service_capture_switching（CLI 专用 control 线程）执行——stop/join/start

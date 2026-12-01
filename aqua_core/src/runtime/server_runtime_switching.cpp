@@ -8,13 +8,48 @@
 
 namespace aqua::runtime {
 
+void ServerRuntime::latch_audio_error(audio::AudioError error) noexcept
+{
+    // 同值重复不递增 epoch（错误风暴下 UI 不重复播报同一错误）。
+    // 错误值与 epoch 在同一次 CAS 中发布（见 audio_error_state_ 注释）。
+    auto cur = audio_error_state_.load(std::memory_order_acquire);
+    for (;;) {
+        if (static_cast<audio::AudioError>(cur & kAudioErrorMask) == error) {
+            return;
+        }
+        const std::uint64_t next
+            = (static_cast<std::uint64_t>(std::to_underlying(error)) & kAudioErrorMask)
+            | (((cur >> kAudioErrorEpochShift) + 1) << kAudioErrorEpochShift);
+        if (audio_error_state_.compare_exchange_weak(cur, next,
+                std::memory_order_acq_rel, std::memory_order_acquire)) {
+            return;
+        }
+    }
+}
+
+void ServerRuntime::clear_audio_error() noexcept
+{
+    auto cur = audio_error_state_.load(std::memory_order_acquire);
+    for (;;) {
+        if (static_cast<audio::AudioError>(cur & kAudioErrorMask) == audio::AudioError::None) {
+            return;
+        }
+        // 清零 = 低 8 位置 0，epoch 递增（同一次 CAS 发布）。
+        const std::uint64_t next = ((cur >> kAudioErrorEpochShift) + 1) << kAudioErrorEpochShift;
+        if (audio_error_state_.compare_exchange_weak(cur, next,
+                std::memory_order_acq_rel, std::memory_order_acquire)) {
+            return;
+        }
+    }
+}
+
 void ServerRuntime::on_capture_event(const audio::AudioStreamEvent& event) noexcept
 {
     if (event.empty()) {
         return;
     }
     const auto error = event.error;
-    last_audio_error_.store(error, std::memory_order_release);
+    latch_audio_error(error);
 
     // 切换事务进行中（Switching）：该错误是事务 stop() 阶段投递的旧流滞留
     // 错误（stop 会 SetEvent(error_event) 并 join event 线程，旧流的临终
@@ -160,7 +195,7 @@ ServerRuntime::CaptureServiceAction ServerRuntime::service_capture_switching() n
             // 既制造可闻空档，也白烧 10s/3 的重试预算。对称分支见下方 tick
             // 成功路径（capture_device_error_pending_.store(false)）。
             capture_device_error_pending_.store(false, std::memory_order_release);
-            last_audio_error_.store(audio::AudioError::None, std::memory_order_release);
+            clear_audio_error();
             return CaptureServiceAction::Restarted;
         }
         return CaptureServiceAction::None;
@@ -182,10 +217,41 @@ ServerRuntime::CaptureServiceAction ServerRuntime::service_capture_switching() n
         // （join 保证先于事务返回），清零必在其后；新流事务窗口内的真实
         // 错误被吸收的残余风险由 silent_death 兜底。
         capture_device_error_pending_.store(false, std::memory_order_release);
-        last_audio_error_.store(audio::AudioError::None, std::memory_order_release);
+        clear_audio_error();
         return CaptureServiceAction::Restarted;
     }
     return CaptureServiceAction::None;
+}
+
+const char* ServerRuntime::last_terminal_error() const noexcept
+{
+    switch (terminal_reason_.load(std::memory_order_acquire)) {
+    case TerminalReason::CaptureEventError:
+        return "采集后端异常";
+    case TerminalReason::CaptureFatal:
+        return "采集设备异常";
+    case TerminalReason::None:
+        return "";
+    }
+    return "";
+}
+
+ServerRuntime::ControlPoll ServerRuntime::poll_control() noexcept
+{
+    // 对称 ClientRuntime::poll_control：先做本拍的设备事务，再统一裁决终态。
+    // 裁决只给结论，不执行 stop——各前端停自己的 io_context 并退出。
+    if (state_.load(std::memory_order_acquire) == RuntimeState::Degraded) {
+        // 后端内部错误（非设备丢失）已由 on_capture_event 置 Degraded。
+        // 这条是终态，不再跑设备事务（与旧 CLI 的先判后跑一致）。
+        terminal_reason_.store(TerminalReason::CaptureEventError, std::memory_order_release);
+        return ControlPoll::StopDegraded;
+    }
+    const auto action = service_capture_switching();
+    if (action == CaptureServiceAction::Fatal) {
+        terminal_reason_.store(TerminalReason::CaptureFatal, std::memory_order_release);
+        return ControlPoll::StopFatal;
+    }
+    return ControlPoll::Continue;
 }
 
 } // namespace aqua::runtime

@@ -465,10 +465,12 @@ RT 线程”的设计。
 
 ### 10.4 错误通道
 
-客户端 `last_audio_error` 是“当前未恢复错误”的值语义（不是历史锁存）：成功的恢复
-事务清零；`RetryPending` 不算成功，不清零。错误与事件纪元打包进同一个 64 位原子，
-轮询方一次读取即可得到“新错误 + 新 epoch”，不会读到新错误配旧 epoch。服务端对应
-`last_audio_error` 与采集 `quiescent/last_gap` 状态。
+两端的 `last_audio_error` 都是“当前未恢复错误”的值语义（不是历史锁存）：成功的恢复
+事务清零；`RetryPending` 不算成功，不清零。错误与事件纪元打包进同一个 64 位原子
+（`audio_error_epoch()`），轮询方一次读取即可得到“新错误 + 新 epoch”，不会读到
+新错误配旧 epoch；同值重复不推进纪元。服务端另有采集 `quiescent/last_gap` 状态。
+两端的 `last_start_error()` 同形：`start()` 失败给出可行动的中文短句（含 `reason=`
+代码），成功启动清空。
 
 后端用 `has_pending_error()` 覆盖“错误已锁存 → event callback 返回”的投递窗口；监督线程
 在该窗口内不得把已停止消费的流当成 silent death 重启。WASAPI 与 AAudio 都实现该 fence；
@@ -477,12 +479,19 @@ PlaybackManager/CaptureManager 的 provenance 检查丢弃。
 
 ### 10.5 终态裁决
 
+两端都用 `poll_control()` 做“一拍事务 + 终态裁决”，裁决只给结论、不执行 stop
+（各前端停自己的 io_context 并退出）。
+
 客户端 500ms 监督 tick 依次执行：错误驱动恢复 → resync 检查 → 默认设备跟随 → 到期设备
 快照决策 → 几何地板校正，然后裁决：
 
 - 网络/控制面死亡 → `StopDegraded`；
 - 播放链耗尽（`Fatal`）→ `StopFatal`；
 - 否则 `Continue`。
+
+服务端的 `poll_control()` 先跑 capture 切换服务（错误驱动 restart + FollowSystem 跟随），
+再裁决：后端内部错误（非设备丢失）已置 `Degraded` → `StopDegraded`；capture 链耗尽 /
+重试预算超限 → `StopFatal`。裁决原因经 `TerminalReason` / `last_terminal_error()` 可查。
 
 裁决函数只给结论，不执行 stop；各前端停自己的 io_context 并退出。
 

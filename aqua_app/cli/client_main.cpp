@@ -75,7 +75,8 @@ int main(int argc, char** argv)
         asio::io_context ioc;
         aqua::runtime::ClientRuntime client(ioc, cfg);
         if (!client.start()) {
-            aqua::log_fatal("event=cli.start_failed");
+            aqua::log_fatal_fmt("event=cli.start_failed err=\"{}\"",
+                aqua::log_quote(client.last_start_error()));
             return 1;
         }
 
@@ -189,10 +190,15 @@ int main(int argc, char** argv)
                             client.udp_heartbeat_failed(),
                             aqua::audio::playback_state_name(client.playback_state()));
                         terminal_failure.store(true, std::memory_order_relaxed);
+                        // 与 server 的 cli.degraded / cli.capture_fatal 同一套形状：
+                        // reason 取 runtime 的终态短文案（名副其实，不再叫 network_degraded
+                        // —— 成因还包括 playback_error / resync_restart_failed 等）。
                         if (verdict == aqua::runtime::ClientRuntime::ControlPoll::StopDegraded) {
-                            aqua::log_info("event=cli.network_degraded");
+                            aqua::log_warn_fmt("event=cli.degraded reason=\"{}\"",
+                                aqua::log_quote(client.last_terminal_error()));
                         } else {
-                            aqua::log_info("event=cli.playback_fatal");
+                            aqua::log_error_fmt("event=cli.playback_fatal reason=\"{}\"",
+                                aqua::log_quote(client.last_terminal_error()));
                         }
                         client.stop();
                         ioc.stop();

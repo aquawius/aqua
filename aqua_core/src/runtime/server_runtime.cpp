@@ -270,18 +270,24 @@ bool ServerRuntime::start()
 bool ServerRuntime::start_impl()
 {
     std::lock_guard lock(lifecycle_mutex_);
+    start_error_.clear();
     if (!enter_starting()) {
         return false;
     }
-    if (config_.capture.format.has_value()) {
-        log_error("event=server.config_rejected reason=duplicate_capture_format option=capture.format");
+    // 失败出口统一走这里：写 start_error_（GUI/C API 显示"为什么起不来"）
+    // 再回 Stopped。与 ClientRuntime 的 fail() 同形。
+    const auto fail_start = [this](std::string why) {
+        start_error_ = std::move(why);
         stop_locked();
         return false;
+    };
+    if (config_.capture.format.has_value()) {
+        log_error("event=server.config_rejected reason=duplicate_capture_format option=capture.format");
+        return fail_start("配置被拒绝：duplicate_capture_format");
     }
     if (weak_from_this().expired()) {
         log_error("event=server.start_failed reason=not_shared_ptr");
-        stop_locked();
-        return false;
+        return fail_start("启动失败：not_shared_ptr");
     }
 
     // ---- 配置期拒绝（在碰任何后端之前）----
@@ -290,43 +296,36 @@ bool ServerRuntime::start_impl()
     if (!net::is_valid_packet_duration_ms(config_.default_pcm_packet_duration_ms)) {
         log_error_fmt("event=server.config_rejected reason=default_packet_duration_invalid codec=pcm option=--default-pcm-packet-duration-ms duration_ms={} valid_range_ms=0<ms<={}",
             config_.default_pcm_packet_duration_ms, config::UDP_AUDIO_MAX_PACKET_MS);
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：default_packet_duration_invalid");
     }
     if (!net::is_valid_packet_duration_ms(config_.default_opus_packet_duration_ms)) {
         log_error_fmt("event=server.config_rejected reason=default_packet_duration_invalid codec=opus option=--default-opus-packet-duration-ms duration_ms={} valid_range_ms=0<ms<={}",
             config_.default_opus_packet_duration_ms, config::UDP_AUDIO_MAX_PACKET_MS);
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：default_packet_duration_invalid");
     }
     if (!audio::is_product_opus_packet_duration_ms(config_.default_opus_packet_duration_ms)) {
         log_error_fmt("event=server.config_rejected reason=default_opus_packet_duration_not_product duration_ms={} product_ms=2.5/5/10/20",
             config_.default_opus_packet_duration_ms);
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：default_opus_packet_duration_not_product");
     }
     if (config_.default_opus_bitrate_kbps < config::OPUS_MIN_BITRATE_KBPS
         || config_.default_opus_bitrate_kbps > config::OPUS_MAX_BITRATE_KBPS) {
         log_error_fmt("event=server.config_rejected reason=default_opus_bitrate_invalid option=--default-opus-bitrate-kbps bitrate_kbps={} valid_range_kbps={}..{}",
             config_.default_opus_bitrate_kbps, config::OPUS_MIN_BITRATE_KBPS,
             config::OPUS_MAX_BITRATE_KBPS);
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：default_opus_bitrate_invalid");
     }
     if (!config_.allow_pcm_connection && !config_.allow_opus_connection) {
         log_error("event=server.config_rejected reason=no_codec_connection_allowed options=--allow-pcm-connection,--allow-opus-connection");
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：no_codec_connection_allowed");
     }
     if (config_.default_codec == audio::MediaCodecKind::Pcm && !config_.allow_pcm_connection) {
         log_error("event=server.config_rejected reason=default_codec_disallowed codec=pcm option=--allow-pcm-connection=false");
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：default_codec_disallowed");
     }
     if (config_.default_codec == audio::MediaCodecKind::Opus && !config_.allow_opus_connection) {
         log_error("event=server.config_rejected reason=default_codec_disallowed codec=opus option=--allow-opus-connection=false");
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：default_codec_disallowed");
     }
 
     const auto frame_bytes = effective_format_.frame_bytes();
@@ -338,8 +337,7 @@ bool ServerRuntime::start_impl()
         } else {
             log_error("event=server.start_failed reason=default_capture_format_unavailable");
         }
-        stop_locked();
-        return false;
+        return fail_start("启动失败：default_capture_format_unavailable");
     }
     if (effective_packet_frames_ < config::MIN_FRAMES_PER_SLOT) {
         if (config_.packet_frames != 0) {
@@ -355,8 +353,7 @@ bool ServerRuntime::start_impl()
                 config_.default_packet_duration_ms(config_.default_codec),
                 effective_format_.channels, effective_format_.sample_rate);
         }
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：default_packet_duration_not_expressible");
     }
     // ---- 默认流能力校验（在广告 caps 之前）----
     // 每个 allow 的 codec 都会有一条"只表态 codec、不表态时长"的默认流；它必须能在
@@ -370,8 +367,7 @@ bool ServerRuntime::start_impl()
             config_.default_packet_duration_ms(config_.default_codec),
             effective_format_.channels, effective_format_.sample_rate,
             aqua::log_quote(default_caps.detail));
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：default_packet_duration_not_expressible");
     }
     if (!default_caps.disabled_codecs.empty()) {
         disabled_codec_detail_ = default_caps.disabled_detail;
@@ -409,66 +405,55 @@ bool ServerRuntime::start_impl()
         log_error_fmt("event=server.start_failed reason=invalid_stream_profile codec={} frame_count={} channels={} sample_rate_hz={}",
             audio::media_codec_kind_name(config_.default_codec), effective_packet_frames_,
             effective_format_.channels, effective_format_.sample_rate);
-        stop_locked();
-        return false;
+        return fail_start("启动失败：invalid_stream_profile");
     }
     if (config_.session_timeout <= std::chrono::milliseconds(0)) {
         log_error_fmt("event=server.config_rejected reason=session_timeout_not_positive session_timeout_ms={}", config_.session_timeout.count());
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：session_timeout_not_positive");
     }
     if (config_.session_reap_interval <= std::chrono::milliseconds(0)) {
         log_error_fmt("event=server.config_rejected reason=session_reap_interval_not_positive session_reap_interval_ms={}", config_.session_reap_interval.count());
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：session_reap_interval_not_positive");
     }
     if (config_.tcp_port == 0) {
         log_error("event=server.config_rejected reason=tcp_port_not_positive");
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：tcp_port_not_positive");
     }
     if (!timeline_.valid() || frame_bytes == 0) {
         log_error("event=server.start_failed reason=invalid_audio_geometry");
-        stop_locked();
-        return false;
+        return fail_start("启动失败：invalid_audio_geometry");
     }
     if (static_cast<std::size_t>(effective_packet_frames_)
         > std::numeric_limits<std::size_t>::max() / frame_bytes) {
         log_error("event=server.start_failed reason=frame_geometry_overflow");
-        stop_locked();
-        return false;
+        return fail_start("启动失败：frame_geometry_overflow");
     }
 
     // 数据面端口必须显式 > 0：临时端口一旦被握手通告给客户端就是错的。本层自己守住
     // 这条不变量（Core 是公共入口，不依赖 CLI 是否拦过）。
     if (config_.udp_port == 0) {
         log_error("event=server.config_rejected reason=udp_port_not_positive");
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：udp_port_not_positive");
     }
     // 逐族绑定地址（控制面与数据面共用）：解析 + 族一致性校验 + link-local zone。
     const auto v4_plane = resolve_family_plane("--bind-ipv4", config_.ipv4, net::IpFamily::V4);
     if (!v4_plane) {
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：udp_port_not_positive");
     }
     const auto v6_plane = resolve_family_plane("--bind-ipv6", config_.ipv6, net::IpFamily::V6);
     if (!v6_plane) {
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：udp_port_not_positive");
     }
     if (!v4_plane->bind && !v6_plane->bind) {
         log_error("event=server.config_rejected reason=no_family_enabled");
-        stop_locked();
-        return false;
+        return fail_start("配置被拒绝：no_family_enabled");
     }
 
     try {
         reap_state_ = std::make_shared<ReapState>(ioc_);
     } catch (const std::bad_alloc&) {
         log_error("event=server.start_failed reason=reaper_state_alloc");
-        stop_locked();
-        return false;
+        return fail_start("启动失败：reaper_state_alloc");
     }
 
     log_debug_fmt("event=server.config bind_v4={} bind_v6={} tcp_port={} udp_port={} default_codec={} channels={} sample_rate_hz={} encoding={} frame_count={} packet_ms={:.3f} default_pcm_ms={:.3f} default_opus_ms={:.3f} default_opus_kbps={} allow_pcm={} allow_opus={} session_timeout_ms={} session_reap_interval_ms={} capture_source={} device=\"{}\"",
@@ -494,21 +479,18 @@ bool ServerRuntime::start_impl()
     } else {
         if (!device_mgr_) {
             log_error("event=server.start_failed reason=audio_device_manager_unavailable");
-            stop_locked();
-            return false;
+            return fail_start("启动失败：audio_device_manager_unavailable");
         }
         if (!effective_capture_device_) {
             log_error("event=server.start_failed reason=capture_device_unresolved");
-            stop_locked();
-            return false;
+            return fail_start("启动失败：capture_device_unresolved");
         }
         capture_manager_ = std::make_unique<audio::CaptureManager>(*device_mgr_);
     }
     log_debug("event=server.capture_manager_created");
     if (!capture_manager_->available()) {
         log_error("event=server.start_failed reason=capture_backend_unavailable");
-        stop_locked();
-        return false;
+        return fail_start("启动失败：capture_backend_unavailable");
     }
     // 切换事务的生产者空档：close_stream() 丢弃 CaptureTimeline 的旧流墙钟锚点，
     // 新设备首块重新锚定。
@@ -530,8 +512,7 @@ bool ServerRuntime::start_impl()
     if (v4_pinned_failed || v6_pinned_failed) {
         log_error_fmt("event=server.udp_bind_failed v4_error={} v6_error={}",
             net_error_name_or_none(bind_outcome.v4_error), net_error_name_or_none(bind_outcome.v6_error));
-        stop_locked();
-        return false;
+        return fail_start("启动失败");
     }
     if (bind_outcome.v4_error || bind_outcome.v6_error) {
         log_warn_fmt("event=server.family_degraded served={} v4_error={} v6_error={}",
@@ -542,8 +523,7 @@ bool ServerRuntime::start_impl()
     if (const auto started = udp_.start(); !started) {
         log_error_fmt("event=server.udp_start_failed err={}",
             ::aqua::net::net_error_name(started.error()));
-        stop_locked();
-        return false;
+        return fail_start("启动失败");
     }
     log_info_fmt("event=server.udp_ready served={} port={} v4_bind={} v6_bind={}",
         bind_outcome.served.to_string(), udp_.local_endpoint().port(),
@@ -572,8 +552,7 @@ bool ServerRuntime::start_impl()
     }
     if (!dispatcher_.start()) {
         log_error("event=server.dispatch_start_failed");
-        stop_locked();
-        return false;
+        return fail_start("启动失败");
     }
 
     auto capture_cfg = config_.capture;
@@ -605,8 +584,7 @@ bool ServerRuntime::start_impl()
             log_error_fmt("event=server.resample_config_failed input_hz={} output_hz={} err={}",
                 capture_format_.sample_rate, effective_format_.sample_rate,
                 audio::audio_error_name(created.error()));
-            stop_locked();
-            return false;
+            return fail_start("启动失败");
         }
         resampler_ = std::move(*created);
         resample_latency_ms_ = resampler_->latency_ms();
@@ -632,8 +610,7 @@ bool ServerRuntime::start_impl()
     if (!capture_start) {
         log_error_fmt("event=server.capture_start_failed err={}",
             audio::audio_error_name(capture_start.error()));
-        stop_locked();
-        return false;
+        return fail_start("启动失败");
     }
     if (capture_manager_->info().format != capture_format_) {
         log_error_fmt("event=server.capture_format_mismatch selected_channels={} selected_sample_rate_hz={} selected_encoding={} expected_channels={} expected_sample_rate_hz={} expected_encoding={}",
@@ -641,8 +618,7 @@ bool ServerRuntime::start_impl()
             static_cast<int>(capture_manager_->info().format.encoding),
             capture_format_.channels, capture_format_.sample_rate,
             static_cast<int>(capture_format_.encoding));
-        stop_locked();
-        return false;
+        return fail_start("启动失败");
     }
     log_debug_fmt("event=server.capture_started channels={} sample_rate_hz={} frame_count={} source={}",
         capture_manager_->info().format.channels, capture_manager_->info().format.sample_rate,
@@ -673,8 +649,7 @@ bool ServerRuntime::start_impl()
     if (const auto control_started = control_->start(); !control_started) {
         log_error_fmt("event=server.control_start_failed err={}",
             net::control_error_name(control_started.error()));
-        stop_locked();
-        return false;
+        return fail_start("启动失败");
     }
     log_debug("event=server.control_ready");
     try {
@@ -687,17 +662,14 @@ bool ServerRuntime::start_impl()
     } catch (const std::system_error& e) {
         log_error_fmt("event=server.control_thread_start_failed code={} message=\"{}\"",
             e.code().value(), aqua::log_quote(format_system_error_message(e.code())));
-        stop_locked();
-        return false;
+        return fail_start("启动失败");
     } catch (const std::exception& e) {
         log_error_fmt("event=server.control_thread_start_failed err=\"{}\"",
             aqua::log_quote(format_exception_message(e)));
-        stop_locked();
-        return false;
+        return fail_start("启动失败");
     } catch (...) {
         log_error("event=server.control_thread_start_failed");
-        stop_locked();
-        return false;
+        return fail_start("启动失败");
     }
 
     RuntimeState expected = RuntimeState::Starting;
@@ -712,12 +684,10 @@ bool ServerRuntime::start_impl()
             });
         } catch (const std::exception& e) {
             log_error_fmt("event=server.session_reap_failed err=\"{}\"", aqua::log_quote(format_exception_message(e)));
-            stop_locked();
-            return false;
+            return fail_start("启动失败");
         } catch (...) {
             log_error("event=server.session_reap_failed");
-            stop_locked();
-            return false;
+            return fail_start("启动失败");
         }
     }
     const auto final_state = state_.load(std::memory_order_acquire);
