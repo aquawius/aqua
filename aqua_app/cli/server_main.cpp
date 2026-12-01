@@ -93,7 +93,11 @@ int main(int argc, char** argv)
         aqua::diagnostics::ServerSnapshotView snapshot_view(cfg.capture.source);
         aqua::diagnostics::SnapshotLine line("Server");
         line.add_source("state", [&] { return snapshot_view.render_state(*snapshot, server->udp_port()); });
-        line.add_source("audio", [&] { return snapshot_view.render_audio(*snapshot); });
+        // 错误名从错误通道取（快照不携带；与 client 的 render_playback 同形）。
+        line.add_source("audio", [&] {
+            return snapshot_view.render_audio(*snapshot,
+                aqua::audio::audio_error_name(server->last_audio_error()));
+        });
         line.add_source("capture", [&] { return snapshot_view.render_capture(*snapshot); });
         line.add_source("pktz", [&] { return snapshot_view.render_packetizer(*snapshot); });
         line.add_source("ring", [&] { return snapshot_view.render_ring(*snapshot); });

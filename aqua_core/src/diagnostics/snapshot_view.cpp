@@ -49,12 +49,13 @@ std::string ServerSnapshotView::render_state(const ServerDiagnosticsSnapshot& s,
     return b.str();
 }
 
-std::string ServerSnapshotView::render_audio(const ServerDiagnosticsSnapshot& s) const
+std::string ServerSnapshotView::render_audio(const ServerDiagnosticsSnapshot& s,
+    std::string_view last_audio_error_name) const
 {
     const auto& cs = s.capture_switch;
     FieldBlock b;
     b.field("capture_running", s.capture_running)
-        .field("err", std::string_view(audio::audio_error_name(s.last_audio_error)))
+        .field("err", last_audio_error_name)
         .field("codec", std::string_view(audio::media_codec_kind_name(s.codec)))
         .field("fmt", fmt_audio(s.audio_format))
         .field("capture_fmt", fmt_audio(s.capture_format))
@@ -296,7 +297,16 @@ std::string ClientSnapshotView::render_net(const ClientDiagnosticsSnapshot& s) c
     const auto& n = s.net;
     const auto& t = n.transport;
     FieldBlock b;
-    b.rate("rx_pkts", net_rx_, t.rx_packets)
+    // 与 ServerSnapshotView::render_net 同一首字段：先说清在服务哪一族。
+    // 客户端只绑一族，udp_family 0=未知 4=IPv4 6=IPv6。
+    const char* served = "none";
+    if (s.net_ex.udp_family == 4) {
+        served = "v4";
+    } else if (s.net_ex.udp_family == 6) {
+        served = "v6";
+    }
+    b.field("served", std::string_view(served))
+        .rate("rx_pkts", net_rx_, t.rx_packets)
         .rate("rx_bytes", net_rx_bytes_, t.rx_bytes)
         .rate("rx_errors", net_rx_err_, t.rx_errors)
         .rate("rx_unreachable", net_rx_unr_, t.rx_unreachable)

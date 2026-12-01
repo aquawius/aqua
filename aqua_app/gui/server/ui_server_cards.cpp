@@ -973,9 +973,11 @@ void draw_stats_tab(ServerUiState& s)
     if (begin_stat_table("##st_audio", 112.0f)) {
         stat_row(s, "运行时", text(std::string(runtime_state_text(d.state))));
         stat_row(s, "采集运行", text(bool_text(d.capture_running)));
+        // 错误来自并行通道（ServerSnapshot::audio_error），不在 diag 快照里
+        // ——与客户端同一契约。
         stat_row(s, "音频错误",
-            text(std::string(audio_error_text(d.last_audio_error))),
-            tone(d.last_audio_error != aqua::audio::AudioError::None, tone_error()));
+            text(std::string(audio_error_text(snap.audio_error))),
+            tone(snap.audio_error != aqua::audio::AudioError::None, tone_error()));
 
         std::string format;
         if (d.audio_format.sample_rate > 0) {

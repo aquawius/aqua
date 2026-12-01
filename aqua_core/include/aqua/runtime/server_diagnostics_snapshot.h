@@ -32,8 +32,11 @@ struct ServerDiagnosticsSnapshot {
     static constexpr int kDiagFormat = 1;
 
     // ---- 生命周期 ----
+    // 注：音频错误不是诊断快照字段（快照 = 组件状态，不承担错误传递）。
+    // 错误经 ServerRuntime::last_audio_error()/audio_error_epoch() 独立
+    // 通道上报（与 ClientDiagnosticsSnapshot 同一契约：epoch 变化检测 +
+    // 恢复清零语义）。
     runtime::RuntimeState state = runtime::RuntimeState::Created;
-    audio::AudioError last_audio_error = audio::AudioError::None;
     bool capture_running = false;
 
     // ---- 音频契约（启动时解析的实际值）----

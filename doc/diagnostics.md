@@ -85,8 +85,9 @@ CLI 只对实际控制台设置 UTF-8 代码页；重定向到文件/管道时�
 | `switch_seq` | 切换事务序号，每笔事务 +1；UI 用它识别"又切了一次" |
 | `stream.device_id` | 实际输出设备回读；部分平台可能为空 |
 
-音频错误**不在快照里**：错误经 `last_audio_error()` 与 `audio_error_epoch()` 独立
-上报（epoch 变化检测 + 恢复清零语义），不要到快照里找错误码。
+音频错误**不在快照里**（两端同一契约）：错误经 `last_audio_error()` 与
+`audio_error_epoch()` 独立上报（epoch 变化检测 + 恢复清零语义），不要到快照里
+找错误码。快照 = 组件状态，不承担错误传递。
 
 ### 2.2 `net`：UDP 数据面与 heartbeat
 
@@ -279,7 +280,7 @@ led:    dec_ms* store_ms ep_ms sum_ms tot_ms un_ms
 
 | 字段组 | 字段 |
 |---|---|
-| 生命周期 | `state`、`last_audio_error`、`capture_running` |
+| 生命周期 | `state`、`capture_running`（音频错误走独立通道，见 §2.1 末尾） |
 | 会话契约 | `audio_format`（会话格式/编码器输入）、`capture_format`（采集设备实际格式）、`codec`（会话主 codec）、`frame_count`、`allow_pcm_connection`/`allow_opus_connection`（实际广告能力）、`disabled_codec_detail`（次级 codec 被关闭的原因） |
 | capture 计数 | `audio_events`、`packet_queries`、`packet_empty`、`packets_ready`、`get_buffer_success`、`callbacks`、`silent_callbacks` |
 | 事件饥饿 | `quiescent_events`、`quiescent_ms`、`state`、`current_quiescent_ms`、`max_quiescent_ms` |
@@ -340,6 +341,9 @@ WASAPI 时钟探针只能在同一 `stream_generation` 与 `position_epoch` 内�
 
 `net.transport` 逐族保存 `v4` / `v6` 的 `UdpTransportStats` 与 `served_v4` / `served_v6`；
 `total()` 是两族相加（队列深度取较大者，连续错误取较大者，错误码取非零者）。
+客户端只绑一族，`net.transport` 是单个 `UdpTransportStats`；渲染层两端都以
+`served=` 开头（服务端 `v4+v6`/`v4`/`v6`，客户端 `v4`/`v6`），随后的传输计数
+字段名完全一致（`rx_pkts`/`tx_bytes`/…），便于跨端对账。
 `net` 另有 `heartbeat_received` / `heartbeat_rejected`（及其逐族分项）、
 `sessions_established` / `sessions_refreshed` / `heartbeat_ack_attempts`、
 `malformed_datagrams`、`non_heartbeat_datagrams`。

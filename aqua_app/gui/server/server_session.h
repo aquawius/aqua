@@ -150,6 +150,10 @@ struct ServerSnapshot {
     bool diagnostics_live = false;
     std::string diagnostics_error;
 
+    // 音频错误走独立通道（不进 diag 快照，与 core 契约一致）：
+    // 诊断线程每拍从 runtime->last_audio_error() 抄一份过来。
+    aqua::audio::AudioError audio_error = aqua::audio::AudioError::None;
+
     aqua::diagnostics::ServerDiagnosticsSnapshot diag {};
     ServerRates rates {};
 

@@ -35,7 +35,8 @@ TEST(ServerRuntimeDiagnosticsTest, CreatedStateSnapshotIsZeroed)
 
     const auto snapshot = runtime->take_diagnostics_snapshot();
     EXPECT_EQ(snapshot.state, aqua::runtime::RuntimeState::Created);
-    EXPECT_EQ(snapshot.last_audio_error, aqua::audio::AudioError::None);
+    // 音频错误不进快照（与 ClientDiagnosticsSnapshot 同一契约）：
+    // 经 runtime->last_audio_error()/audio_error_epoch() 独立通道读。
     EXPECT_FALSE(snapshot.capture_running);
 
     EXPECT_EQ(snapshot.capture.audio_events, 0U);

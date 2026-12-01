@@ -34,7 +34,10 @@ public:
 
     // 每个方法渲染一个模块块的内部文本（SnapshotLine 负责包成 module{...}）。
     std::string render_state(const ServerDiagnosticsSnapshot& s, std::uint16_t udp_port) const;
-    std::string render_audio(const ServerDiagnosticsSnapshot& s) const;
+    // 音频块（cli 的 `audio` 源）：错误名由调用方从错误通道取（与客户端
+    // render_playback 同一形状：快照不携带错误）。
+    std::string render_audio(const ServerDiagnosticsSnapshot& s,
+        std::string_view last_audio_error_name) const;
     std::string render_capture(const ServerDiagnosticsSnapshot& s) const;
     std::string render_packetizer(const ServerDiagnosticsSnapshot& s) const;
     std::string render_ring(const ServerDiagnosticsSnapshot& s) const;

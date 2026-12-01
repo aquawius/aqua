@@ -36,11 +36,14 @@ TEST(SnapshotViewServerTest, AllModuleBlocksRenderCompact)
     ServerSnapshotView view(AudioCaptureSource::INPUT_DEVICE);
 
     ExpectBlock(view.render_state(s, 1234), "state=");
-    ExpectBlock(view.render_audio(s), "capture_running=");
-    EXPECT_NE(view.render_audio(s).find("codec=pcm"), std::string::npos);
-    EXPECT_NE(view.render_audio(s).find("capture_fmt="), std::string::npos);
-    EXPECT_NE(view.render_audio(s).find("allow_pcm=false"), std::string::npos);
-    EXPECT_NE(view.render_audio(s).find("allow_opus=false"), std::string::npos);
+    // 错误名由调用方从错误通道取（快照不携带，与客户端 render_playback 同形）。
+    ExpectBlock(view.render_audio(s, "None"), "capture_running=");
+    EXPECT_NE(view.render_audio(s, "None").find("codec=pcm"), std::string::npos);
+    EXPECT_NE(view.render_audio(s, "None").find("capture_fmt="), std::string::npos);
+    EXPECT_NE(view.render_audio(s, "None").find("allow_pcm=false"), std::string::npos);
+    EXPECT_NE(view.render_audio(s, "None").find("allow_opus=false"), std::string::npos);
+    EXPECT_NE(view.render_audio(s, "DeviceDisconnected").find("err=DeviceDisconnected"),
+        std::string::npos);
     ExpectBlock(view.render_capture(s), "audio_events=");
     ExpectBlock(view.render_packetizer(s), "input_blocks=");
     ExpectBlock(view.render_ring(s), "backlog_ms=");
@@ -58,7 +61,9 @@ TEST(SnapshotViewClientTest, AllModuleBlocksRenderCompact)
     ClientSnapshotView view;
 
     ExpectBlock(view.render_state(s), "state=");
-    ExpectBlock(view.render_net(s), "rx_pkts=");
+    // served 排在最前（与 ServerSnapshotView::render_net 同一首字段）：
+    // 先说清本实例在服务哪一族，再看计数。
+    ExpectBlock(view.render_net(s), "served=");
     // enabled 排在最前（读任何"年龄"类指标前必须先看它）。
     ExpectBlock(view.render_playout(s), "enabled=");
     ExpectBlock(view.render_playback(s, "None"), "running=");

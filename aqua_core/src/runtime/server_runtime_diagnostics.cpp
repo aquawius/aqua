@@ -16,7 +16,8 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     std::lock_guard lock(lifecycle_mutex_);
     aqua::diagnostics::ServerDiagnosticsSnapshot snapshot;
     snapshot.state = state_.load(std::memory_order_acquire);
-    snapshot.last_audio_error = last_audio_error();
+    // 音频错误走 last_audio_error()/audio_error_epoch() 独立通道，不进快照
+    // （与 ClientDiagnosticsSnapshot 同一契约）。
     snapshot.capture_running = capture_running();
     snapshot.audio_format = effective_format_;
     snapshot.capture_format = capture_format_;

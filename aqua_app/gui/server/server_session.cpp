@@ -463,6 +463,8 @@ void ServerSession::worker_main_impl()
                     std::lock_guard lock(mutex_);
                     if (snapshot_.phase == ServerPhase::Running) {
                         snapshot_.diag = current;
+                        // 错误通道与快照分开发（core 契约：错误不进 diag）。
+                        snapshot_.audio_error = rt->last_audio_error();
                         snapshot_.rates = rates;
                         snapshot_.sessions = session_rows;
                         snapshot_.uptime_s = std::chrono::duration<double>(now - started_at).count();
