@@ -28,6 +28,12 @@ require_pattern("aqua_app/gui/client/app_settings.cpp"
         "settings_version=1" "client settings version must be 1")
 require_pattern("aqua_app/gui/server/server_settings.cpp"
         "settings_version=1" "server settings version must be 1")
+# JNI 表与 Kotlin 声明必须同签名：RegisterNatives 对不齐会整库加载失败。
+# 注意 MATCHES 是正则：字面括号必须转义。
+require_pattern("aqua_core/src/c_api/android/jni/aqua_jni.cpp"
+        "{ \"nativeSetLogLevel\", \"\\(I\\)V\"," "JNI table must register nativeSetLogLevel as (I)V")
+require_pattern("aqua_app/aqua_android/app/src/main/java/com/aquawius/aqua/native/AquaNative.kt"
+        "external fun nativeSetLogLevel\\(level: Int\\)" "Kotlin must declare nativeSetLogLevel(level: Int)")
 require_pattern("aqua_app/aqua_android/app/src/main/java/com/aquawius/aqua/SettingsStore.kt"
         "const val CONFIG_VERSION = 1" "Android settings version must be 1")
 require_pattern("aqua_app/aqua_android/app/src/main/java/com/aquawius/aqua/SettingsStore.kt"

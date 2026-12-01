@@ -12,6 +12,8 @@
 #include <aqua/audio/codec/media_codec.h>
 #include <imgui.h>
 
+#include "printf_attr.h"
+
 #include <cstdint>
 #include <string>
 #include <string_view>
@@ -133,7 +135,7 @@ std::string format_rate(double per_second);
 // 1024 缓冲（服务端统计行会拼多段计数）；vsnprintf 保证不越界，超长截尾。
 // 历史上有三份拷贝（format_via 64B / text_of 512B / fmt_text 1024B），
 // 其中 64B 那份会静默截掉长行。
-std::string format_printf(const char* fmt, ...);
+std::string format_printf(AQUA_PRINTF_FMT const char* fmt, ...) AQUA_PRINTF_ATTR(1, 2);
 
 // 终态原因：音频错误优先于网络归因，None 才显示终止短原因（由 ClientRuntime 提供）。
 std::string client_terminal_status(bool fatal, aqua::audio::AudioError audio_error,

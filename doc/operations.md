@@ -59,7 +59,7 @@ Server: state → audio → capture → pktz → ring → dsp → net → sess �
 
 **两端终态失败都返回 1**：服务端在控制线程观察到 `Degraded` 或采集切换 `Fatal` 时
 置失败标志，正常 `stop()` 后 `main` 返回 1（日志分别为 `event=server.degraded` /
-`event=cli.capture_switch_fatal`）；客户端用 `event=cli.network_degraded` /
+`event=cli.capture_switch_fatal`）；客户端用 `event=cli.degraded` /
 `event=cli.playback_fatal`。脚本可以直接用退出码判断，也可以结合日志尾部确认原因。
 
 ## 2. 常见症状

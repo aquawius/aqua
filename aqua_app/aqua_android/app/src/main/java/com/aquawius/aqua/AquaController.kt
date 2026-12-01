@@ -20,7 +20,7 @@ import java.util.concurrent.atomic.AtomicBoolean
  * - 轮询模型：MainActivity 每 500ms 调一次 [poll]；诊断/连接结果每 1s 刷新。
  * - native 生命周期与查询全部经 [lifecycleExecutor]（单线程）串行执行；
  *   Compose 状态只允许主线程写（[onMain]）。
- * - core 终态即停；自动重连在 App 层：停止后延迟 [RECONNECT_DELAY_MS] 重建会话。
+ * - core 终态即停；自动重连在 App 层：停止检出后按 [reconnectBackoffMs] 指数退避重建会话。
  * - 设备事件只转发：路由决策全在 core（notifyDevicesChanged）。
  *
  * 参数校验不在 App 复制：数值非法时 native start 返回失败，原因经
@@ -103,10 +103,14 @@ class AquaController(
         set(value) {
             autoReconnectState = value
             // STOPPED 后轮询可能已经收停；重新打开自动重连时恢复轮询，
-            // 让 3s 退避重新有机会触发。若当时没有停止时间戳（例如服务
+            // 让退避重新有机会触发。若当时没有停止时间戳（例如服务
             // 已收停后用户才打开开关），补一个从现在起算的退避起点。
+            // 20 次放弃后重新打开开关 = 用户明确要再试：重置计数与允许位
+            // （与桌面"失败后手动重试"入口对齐），否则开关失去复活能力。
             if (value && client != null) {
                 clientTerminal = false
+                reconnectAllowed = true
+                reconnectAttempt = 0
                 if (state == AquaRuntimeState.STOPPED && stopDetectedAtMs == 0L) {
                     stopDetectedAtMs = android.os.SystemClock.elapsedRealtime()
                 }

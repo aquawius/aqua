@@ -211,7 +211,7 @@ SignalGuard 信号线程（独立 signal_ioc）
 | 结论 | 含义 | CLI 动作 |
 |---|---|---|
 | `Continue` | 正常 | 继续循环 |
-| `StopDegraded` | 网络/控制面死亡 | `exit_failure = true`，`client.stop()` + `ioc.stop()` |
+| `StopDegraded` | 网络/控制面死亡 | `terminal_failure = true`，`client.stop()` + `ioc.stop()` |
 | `StopFatal` | 播放候选链耗尽 | 同上 |
 
 - 控制线程等待用 `wait_control_wake(分片 ≤50ms)`：周期 tick、事件唤醒、stop 请求
@@ -337,7 +337,7 @@ test-only 钩子，不得写进产品默认（见 [decisions.md](decisions.md) �
 
 **两端退出码已统一**：`server_main.cpp` 的控制线程在 `Degraded` /
 `CaptureServiceAction::Fatal` 时置 `terminal_failure`，主线程正常 teardown 后返回 1；
-`client_main.cpp` 的 `StopDegraded` / `StopFatal` 同样置 `exit_failure`。脚本可以直接用
+`client_main.cpp` 的 `StopDegraded` / `StopFatal` 同样置 `terminal_failure`。脚本可以直接用
 `aqua_server_cli && ...` 判断服务端是否健康。
 
 ### 6.2 帮助与错误语义

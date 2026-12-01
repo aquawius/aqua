@@ -24,14 +24,15 @@ Server 采集一路音频（loopback 或输入），在会话内固定一套会�
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0 + clean-refactor CR-0～CR-13 + SDL 日志桥 + 日志面板选择 + i18n 预处理，2026-12-01）**：Debug 与 Release 各 1296 个用例
+- **当前基线（0.5.0 + clean-refactor 收口 + 收口后审查修复批，2026-12-02）**：Debug 与 Release 各 1303 个用例
   全绿、0 disabled；并行与串行运行通过。新增错误投递 fence、AAudio 回调保活、设备枚举失败、
   可中断 Keepalive、真实 reaper、损伤代理有界化、冷启动 marker、重预缓冲 target、JNI 数值边界，
   以及 RTP counter、WASAPI 生命周期、GUI 公共件、UI 字符串、Core include 边界、Runtime 职责拆分、
   Playout target/conceal/recovery 分层、trace golden、CLI SignalGuard 子进程回归、GUI 外观公共件、
   Runtime 公共 TEST ONLY API 收敛、模块头目标 DAG、服务端切换/逐族 UDP 健康覆盖、SDL 日志桥
   与日志面板行级选择/右键复制；i18n 预处理完成导航/状态层目录化与 UI 字符串棘轮契约
- （内容层白名单冻结，随 i18n 正题抽取）；
+ （内容层白名单冻结，随 i18n 正题抽取）；收口后审查修复批（core P1/P2、printf 格式检查、
+ JNI 签名契约、Android 重连一致性）；
   Android native、JVM 测试与两种 APK 构建通过。
 - Android/C API 旧代际重构（2026-11-24）：C API 从双代际（槽字段、`present`
   位图、9 元 `DoubleArray`、扁平 151 项 + 8 组诊断）收敛为**单一代际**：一个

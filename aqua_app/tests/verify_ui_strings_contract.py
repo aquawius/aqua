@@ -14,25 +14,23 @@ from pathlib import Path
 ROOT = Path(sys.argv[1]).resolve()
 GUI = ROOT / "aqua_app" / "gui"
 
-# 基线 = 2026-12-01 实测（CJK 字面量条数）。减少基线时同步更新本表。
+# 基线 = 实测（CJK 字面量条数）。减少基线时同步更新本表。
 # 2026-12-01 一次性上调 ui_metrics / ui_server_cards：诊断统计表按“一行一指标”
 # 重排（用户要求），行数变多 = 标签变多。这些标签是指标名不是产品文案，
 # 与本棘轮防的“随意加用户可见文案”不同类；后续不再增长。
-# 2026-12-01 一次性上调 ui_metrics / ui_server_cards：诊断统计表按“一行一指标”
-# 重排（用户要求），行数变多 = 标签变多。这些标签是指标名不是产品文案，
-# 与本棘轮防的“随意加用户可见文案”不同类；后续不再增长。
+# 2026-12-02 正则扩到全角标点/假名/谚文后全表重测（统计口径变化，非文案增长）。
 # 分类：内容层（表单/对话框/卡片/统计/预设/会话状态/格式单位）+ 输入侧别名
 # （main.cpp 的 AQUA_GUI_* 环境变量中文别名，属输入解析而非显示文案）+ 设置解析日志。
 BASELINE = {
     "client/app_settings.cpp": 2,
-    "client/client_session.cpp": 40,
+    "client/client_session.cpp": 53,
     "client/main.cpp": 10,
-    "client/playout_presets.cpp": 58,
+    "client/playout_presets.cpp": 59,
     "client/ui_connection.cpp": 65,
     "client/ui_demo.cpp": 1,
     "client/ui_dialogs.cpp": 108,
     "client/ui_metrics.cpp": 358,
-    "common/settings_io.cpp": 8,
+    "common/settings_io.cpp": 10,
     "common/ui_format.cpp": 10,
     "common/ui_prefs.h": 5,
     "server/main.cpp": 10,
@@ -40,16 +38,16 @@ BASELINE = {
     "server/server_settings.cpp": 2,
     "server/server_ui_state.h": 3,
     "server/ui_server.cpp": 28,
-    "server/ui_server_cards.cpp": 302,
+    "server/ui_server_cards.cpp": 305,
     "server/ui_server_form.cpp": 25,
     "server/ui_server_internal.h": 3,
-    "server/ui_server_settings.cpp": 79,
+    "server/ui_server_settings.cpp": 80,
 }
 
 BLOCK_COMMENT = re.compile(r"/\*.*?\*/", re.S)
 LINE_COMMENT = re.compile(r"//.*$")
 STRING_LITERAL = re.compile(r'"(?:[^"\\\n]|\\.)*"')
-CJK = re.compile(r"[一-鿿]")
+CJK = re.compile(r"[　-〿む-ヿ一-鿿가-힯＀-￯]")
 
 
 def count_cjk_literals(path: Path) -> int:

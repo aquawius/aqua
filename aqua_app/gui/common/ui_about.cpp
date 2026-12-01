@@ -4,12 +4,18 @@
 
 #include <imgui.h>
 
+#include <format>
+#include <string>
+
 namespace aqua::gui {
 
 bool draw_about_body(const AboutInfo& info)
 {
     ImGui::Text("%s", info.product_name);
-    ImGui::TextDisabled("v%s（%s）", info.version, info.git_hash);
+    const std::string version = info.version;
+    const std::string git_hash = info.git_hash;
+    ImGui::TextDisabled("%s", std::vformat(ui_text(UiStringId::AboutVersion),
+        std::make_format_args(version, git_hash)).c_str());
     ImGui::TextDisabled("%s", info.tagline);
     ImGui::Dummy(ImVec2(0.0f, 6.0f));
 

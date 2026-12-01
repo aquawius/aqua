@@ -23,6 +23,11 @@
 
 namespace aqua::gui {
 
+int clamp_gui_log_level(int level) noexcept
+{
+    return level < kGuiMinLogLevel ? kGuiMinLogLevel : level;
+}
+
 // 本地时间 "YYYY-MM-DD HH:MM:SS.mmm"——与 spdlog 的 %+ 默认格式（full_formatter）
 // 完全一致，面板里那一行因此与终端输出逐字符对齐。
 // localtime_s / localtime_r 二选一（前者 MSVC 安全版、后者 POSIX，参数顺序不同）。
@@ -200,7 +205,7 @@ void apply_log_runtime_settings(int gui_level, int capacity)
 {
     // GUI 不提供 Trace：即使旧 ini 或别的入口写进 0，也夹到 Debug 再下发。
     static int applied_level = -1;
-    const int level = std::max(gui_level, kGuiMinLogLevel);
+    const int level = clamp_gui_log_level(gui_level);
     if (level != applied_level) {
         applied_level = level;
         using aqua::LogLevel;

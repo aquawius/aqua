@@ -237,11 +237,13 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
 - 主界面 `LaunchedEffect` 每 **500ms** 调一次 `controller.poll()`；诊断/连接结果每
   **2 个 tick（约 1s）** 刷新，音频错误 epoch 每 tick 都读。
 - `AquaService` 另有 500ms 循环刷新音频焦点、MediaSession、通知内容与电源锁（不变则跳过）。
-- core 的终态是 `STOPPED`。若用户没主动断开且“自动重连”开启，Controller 在停止检出后
-  **3s** 重建会话；重连 = destroy 后重新 create。初次 `start()` 失败且 native 已给出
-  可读原因时保守 fail-fast，不对确定性拒绝每 3 秒重试；已经建立会话后的重连仍保留
-  退避重试。只有 `willAutoReconnect`（开关开 + 非主动断开 + 本次失败允许重试）才继续
-  轮询；退避期间可取消重连，取消会清除 `willAutoReconnect`。
+- core 的终态是 `STOPPED`。若用户没主动断开且"自动重连"开启，Controller 在停止检出后按
+  **3s → 6s → 12s → 15s 封顶**的指数退避重建会话（最多 20 次，超上限停止自动重连并提示
+  "自动重连已停止"）；重连 = destroy 后重新 create。初次 `start()` 失败且 native 已给出
+  可读原因时保守 fail-fast，不对确定性拒绝按退避重试；已经建立会话后的重连仍保留
+  退避重试；稳定会话（有播放时长）会把重试计数清零。只有 `willAutoReconnect`（开关开 +
+  非主动断开 + 本次失败允许重试）才继续轮询；退避期间可取消重连，取消会清除
+  `willAutoReconnect`。放弃后重新打开开关会重置计数与允许位（与桌面"手动重试"入口对齐）。
 - 偏好是**单一 schema v1**（`SettingsStore`，SharedPreferences 名 `aqua`，
   `config_version=1`）：连接参数、流协商、播放窗口、开关、日志级别、主题。版本缺失或
   不等于 1 的旧配置不迁移，按默认值启动；旧槽/包周期键（`jb_*`）与旧应用设置键

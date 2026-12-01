@@ -44,6 +44,9 @@ enum LogLevel {
 // CLI 程序不受影响（仍可 --log-level trace）。
 constexpr int kGuiMinLogLevel = kLogDebug;
 
+// 夹到 GUI 允许的最低级别（纯函数，可单测）：所有 GUI 侧日志级别入口共用。
+[[nodiscard]] int clamp_gui_log_level(int level) noexcept;
+
 // GUI 日志级别显示名（kLogDebug..kLogError 四档，索引 = level - kGuiMinLogLevel）。
 // 客户端设置页、服务端设置页、日志面板工具栏三处下拉框共用这一份，
 // 此前各有一份一模一样的数组。

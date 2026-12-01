@@ -48,6 +48,7 @@ enum class UiStringId {
     AboutIssues,
     AboutSecurityNote,
     AboutClose,
+    AboutVersion,
     AppearanceCurrentFps,
     AppearanceFpsTooltip,
     MenuFile,

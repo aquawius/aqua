@@ -88,3 +88,12 @@ TEST(FormatLogLine, MatchesPanelLayout)
     EXPECT_EQ(aqua::gui::format_log_line(line),
         "[2026-12-01 00:00:00.000] [aqua_core] [info] event=gui.started mode=server");
 }
+
+TEST(LogLevelClamp, GuiFloorIsDebug)
+{
+    EXPECT_EQ(aqua::gui::clamp_gui_log_level(aqua::gui::kLogTrace), aqua::gui::kLogDebug);
+    EXPECT_EQ(aqua::gui::clamp_gui_log_level(aqua::gui::kLogDebug), aqua::gui::kLogDebug);
+    EXPECT_EQ(aqua::gui::clamp_gui_log_level(aqua::gui::kLogInfo), aqua::gui::kLogInfo);
+    EXPECT_EQ(aqua::gui::clamp_gui_log_level(aqua::gui::kLogWarn), aqua::gui::kLogWarn);
+    EXPECT_EQ(aqua::gui::clamp_gui_log_level(aqua::gui::kLogError), aqua::gui::kLogError);
+}

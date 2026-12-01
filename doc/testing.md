@@ -8,15 +8,15 @@
 
 | 项 | 值 |
 |---|---|
-| 用例数 | **1296/1296**（Debug/Release 各 1296 个注册用例） |
+| 用例数 | **1303/1303**（Debug/Release 各 1303 个注册用例） |
 | 结果 | 全绿；**0 disabled**（没有 `DISABLED_` 用例） |
 | 运行方式 | 串行运行与 `-j4` 并行运行均通过 |
 | 并发回归 | Keepalive/ACK/PacketStore/CaptureManager 等 9 个定向用例在 Debug/Release 各 `--repeat until-fail:10` 通过；Connect/reaper 两条竞态用例各重复 20 次、UDP 停止生命周期新增用例重复 5 次、热路径与 NetworkFrame 定向用例各重复 3 轮通过；CLI SignalGuard 子进程用例 Debug 20 轮、Release 10 轮通过 |
 | 测试隔离 | `ClientSettingsPersistenceTest` / `ServerSettingsPersistenceTest` 通过 CTest `RESOURCE_LOCK` 串行访问固定回归目录，避免 `-j4` 下 `remove_all` 与原子写竞态 |
-| 记录时点 | 生命周期与工具边界加固（+36 = 1258；冷启动 marker、重预缓冲 target、Keepalive 外部停止与 JNI 数值边界 +4 = 1262）；clean-refactor 新增 RTP counter、WASAPI 生命周期、GUI appendf、UI 字符串与 Core include 边界契约（+10 = 1272）；CR-7 Playout 拆分新增 trace golden 与 marker 丢失后 HoldTimeout 回归（+2 = 1274）；CR-9 共享 SignalGuard 新增首次/第二次信号子进程回归（+2 = 1276）；CR-10 GUI 外观公共件新增默认值/归一化、序列化、主题度量、headless 控件与两端 round-trip（+7 = 1283）；CR-11 Runtime 公共 TEST ONLY 访问器迁移并新增编译期公共 API 契约（+1 = 1284）；CR-12 模块头目标 DAG、include boundary 契约强化与旧诊断头转发兼容回归（+1 = 1285）；CR-13 服务端直接切换成功/Fatal 与双族 UDP 健康 degraded/recovered 回归（+3 = 1288），2026-11-30；SDL 日志桥（SDL_Log → 调试器输出字符串 + aqua logger 早环/drain）新增早环顺序与级别映射回归（+1 = 1289）；日志面板行级选择状态机与复制格式契约（+6 = 1295）；i18n 预处理：导航/状态层扫剿入目录 + UI 字符串棘轮契约（+1 = 1296），2026-12-01 |
+| 记录时点 | 生命周期与工具边界加固（+36 = 1258；冷启动 marker、重预缓冲 target、Keepalive 外部停止与 JNI 数值边界 +4 = 1262）；clean-refactor 新增 RTP counter、WASAPI 生命周期、GUI appendf、UI 字符串与 Core include 边界契约（+10 = 1272）；CR-7 Playout 拆分新增 trace golden 与 marker 丢失后 HoldTimeout 回归（+2 = 1274）；CR-9 共享 SignalGuard 新增首次/第二次信号子进程回归（+2 = 1276）；CR-10 GUI 外观公共件新增默认值/归一化、序列化、主题度量、headless 控件与两端 round-trip（+7 = 1283）；CR-11 Runtime 公共 TEST ONLY 访问器迁移并新增编译期公共 API 契约（+1 = 1284）；CR-12 模块头目标 DAG、include boundary 契约强化与旧诊断头转发兼容回归（+1 = 1285）；CR-13 服务端直接切换成功/Fatal 与双族 UDP 健康 degraded/recovered 回归（+3 = 1288），2026-11-30；SDL 日志桥（SDL_Log → 调试器输出字符串 + aqua logger 早环/drain）新增早环顺序与级别映射回归（+1 = 1289）；日志面板行级选择状态机与复制格式契约（+6 = 1295）；i18n 预处理：导航/状态层扫剿入目录 + UI 字符串棘轮契约（+1 = 1296），2026-12-01；收口后审查修复批：退化几何 hold 钉界 + clean-disconnect 回归 + observe_bl 门控（+3 = 1302）、GUI 日志级别夹制纯函数（+1 = 1303），2026-12-02 |
 | 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API 旧代际（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI 旧毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；PCM 模板收口 +1 = 1087；PCM 亚槽洞模板顺序修复 +4 = 1091；Android/C API 旧代际用例 19→11 = 1083；音频默认值来源测试 +1 = 1084；focused audit fixes +2 = 1086；audit hardening（块环 2、漂移阶跃 1、控制面 2）+5 = 1091；min-envelope/±300ppm 速率权限表征 +5 = 1096；源时间线跳变回归 +1 = 1097。均仅作历史记录，**不是当前契约** |
 
-1296 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
+1303 是 Windows/当前选项下的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认
 关闭时也没有 `aqua_capi_test`；Android 完全没有 ctest 入口。设备相关用例在机器没有默认
 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑 ctest；
 代码/测试/CMake 变更必须重跑并更新本表。
@@ -104,8 +104,9 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 | `aqua_cli_signal_tests` | 子进程真实信号：首次优雅停止、第二次强制退出、退出码与超时回收 | `AQUA_BUILD_APPS=ON` |
 | `aqua_gui_appearance_tests` | 外观默认值/归一化、稳定键序列化、主题密度圆角度量、headless ImGui 控件 | `AQUA_BUILD_APPS=ON` 且 `AQUA_BUILD_GUI=ON` |
 | `aqua_gui_settings_tests` | GUI 设置目录自动创建、Unicode 环境根/文件读写、原子替换、替换失败保留旧文件与清理临时文件、内容未变时周期保存 no-op、主表单与外观 round-trip、设备枚举异常边界、capture 参数组覆盖、包长序列化往返、终态错误归因 | `AQUA_BUILD_APPS=ON` 且 `AQUA_BUILD_GUI=ON` |
-| `aqua_playout_preset_contract` | 比较桌面 C++ 与 Android Kotlin 的 10 档播放预设全部参数、三端 Opus 码率菜单，以及 C++/Kotlin JNI 负载索引与赋值，防止跨语言静默漂移 | `AQUA_BUILD_APPS=ON` |
+| `aqua_playout_preset_contract` | 比较桌面 C++ 与 Android Kotlin 的 10 档播放预设全部参数、两端 Opus 码率菜单，以及 C++/Kotlin JNI 负载索引与赋值，防止跨语言静默漂移 | `AQUA_BUILD_APPS=ON` |
 | `aqua_internal_version_contract` | 锁定 TCP/C API/诊断/GUI/Android 内部 schema 均为 v1，并拒绝退休 TCP 媒体、旧播放配置字段与设置迁移残留 | `AQUA_BUILD_APPS=ON` |
+| `aqua_ui_strings_contract` | 去注释后 CJK 字面量仅允许存在于 ui_strings 目录与棘轮白名单（只准减少），防 UI 硬编码文案回归；白名单/基线见脚本头 | `AQUA_BUILD_APPS=ON` |
 | `aqua_include_boundary_contract` | 禁止 audio/net/session 反向依赖 runtime/C API，禁止 runtime 依赖 C API；脚本化 include 边界门禁 | 全平台 |
 | `aqua_udp_impair_test` | 损伤引擎确定性、控制命令解析、relay 集成 | host-only；需 `AQUA_BUILD_APPS=ON` |
 

@@ -96,6 +96,8 @@ std::string_view ui_text(UiStringId id) noexcept
         return "安全提示：Aqua 的 UDP 心跳没有认证，音频也未加密；请勿将服务端直接暴露到公网。";
     case UiStringId::AboutClose:
         return "关闭";
+    case UiStringId::AboutVersion:
+        return "v{}（{}）";
     case UiStringId::LogPanelExportWriteFailed:
         return "日志导出失败（无法写入 {}）";
     case UiStringId::AppearanceCurrentFps:

@@ -139,6 +139,10 @@ int main(int argc, char** argv)
     // 顶满日志缓冲；逐包 trace 只留给 CLI 程序（--log-level trace）。
     if (log_level == aqua::LogLevel::Trace) {
         log_level = aqua::LogLevel::Debug;
+        // 夹制要出声：--log-level trace 被接受但 GUI 最低 Debug，静默丢弃会让
+        // 排障者以为逐包 trace 在跑（面板 tooltip 也说明过这条口径）。
+        aqua::log_warn("event=gui.option_clamped option=--log-level value=trace "
+                       "reason=gui_min_debug");
     }
     aqua::set_log_level(log_level);
     aqua::gui::install_gui_log_sink();
