@@ -1,10 +1,12 @@
 #include "ui_main.h"
 
+#include "app_settings.h"
 #include "app_style.h"
 #include "ui_demo.h"
 #include "ui_layout.h"
 #include "ui_panels.h"
 #include "ui_state.h"
+#include "ui_log_panel.h"
 #include "ui_strings.h"
 
 #include <imgui.h>
@@ -198,6 +200,26 @@ void draw_page_tabs(UiState& s)
 }
 
 } // namespace
+// 日志面板适配层（UiState -> LogView）：面板只认 LogView（见 common/ui_log_panel.h），
+// 不认 UiState。服务端的 ServerUiState 直接内嵌 LogView，没有这层——
+// 所以这里也放内联，不为 15 行翻译单独养一个 .cpp。
+// 级别 / 自动滚动要写回：级别是要下发给 core 的，不能只活在面板里。
+void draw_log_panel(UiState& s)
+{
+    LogView view;
+    view.min_level = s.log_min_level;
+    view.autoscroll = s.log_autoscroll;
+    view.font_size = s.log_font_size;
+    view.mono_font = s.font_mono;
+    view.export_dir = data_dir();
+    view.export_prefix = "aqua-client";
+    view.empty_hint = ui_text(UiStringId::ClientLogEmptyHint).data();
+
+    draw_log_panel(view);
+
+    s.log_min_level = view.min_level;
+    s.log_autoscroll = view.autoscroll;
+}
 
 // ---- 主窗口 ----
 // 布局（紧凑的竖向小工具，2026-10-18 定稿）：

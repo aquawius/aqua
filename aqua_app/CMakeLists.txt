@@ -155,7 +155,6 @@ if (AQUA_BUILD_GUI)
     #   ui_connection.cpp 连接卡片 + toggle_connection
     #   ui_metrics.cpp   指标（卡片简表 + 设置→统计详表）
     #   ui_telemetry.cpp 遥测面板（6 指标 + 60s 水位曲线）
-    #   ui_log.cpp       日志面板适配层（UiState → LogView）
     #   ui_dialogs.cpp   设置（外观/统计/高级 三 tab）/ 关于
     #   ui_menu.cpp      菜单栏
     #   ui_demo.cpp      演示数据（AQUA_GUI_DEMO）
@@ -169,7 +168,6 @@ if (AQUA_BUILD_GUI)
             gui/client/ui_metrics.cpp
             gui/client/ui_telemetry.cpp
             gui/client/ui_dialogs.cpp
-            gui/client/ui_log.cpp
             gui/client/ui_menu.cpp
             gui/client/ui_demo.cpp
             gui/client/ui_main.cpp

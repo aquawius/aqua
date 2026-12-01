@@ -223,7 +223,6 @@ endif ()
 # ---- Diagnostics：快照、字段块与紧凑渲染 ----
 add_library(aqua_core_diagnostics STATIC
         src/diagnostics/snapshot_line.cpp
-        src/diagnostics/field_block.cpp
         src/diagnostics/snapshot_view.cpp
 )
 target_link_libraries(aqua_core_diagnostics
