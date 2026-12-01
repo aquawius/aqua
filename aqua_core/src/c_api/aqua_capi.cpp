@@ -104,12 +104,6 @@ aqua::LogLevel capi_log_level(int32_t level)
     }
 }
 
-void aqua_set_log_level(int level) noexcept
-{
-    // 与 config 里的 log_level 同一条映射（capi_log_level）。
-    aqua::set_log_level(capi_log_level(level));
-}
-
 // 帧 -> 毫秒（采样率未知时 0）。诊断的 ms 口径只在这里换算一次。
 double frames_to_ms(std::uint32_t frames, std::uint32_t sample_rate) noexcept
 {
@@ -125,6 +119,15 @@ double slots_to_ms(std::uint32_t slots, double packet_ms) noexcept
 }
 
 } // namespace
+
+// 进程级日志级别，立即生效。定义必须在匿名 namespace **外**：头文件以 extern "C"
+// 声明，匿名 namespace 内定义会变成内部链接 + C++ 改名，Android JNI 按 C 符号
+// 链接时 undefined（Windows 无调用点不会暴露）。
+void aqua_set_log_level(int level) noexcept
+{
+    // 与 config 里的 log_level 同一条映射（capi_log_level）。
+    aqua::set_log_level(capi_log_level(level));
+}
 
 // ---- C API handle：core 对象 + IO/监督线程 ----
 
