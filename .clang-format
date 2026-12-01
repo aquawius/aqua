@@ -8,8 +8,9 @@
 #     缩进）。不要改成 None：会与本仓库多数文件的匿名 namespace 写法冲突。
 #   * SortIncludes: Never —— include 顺序是手写的 own-header-first 分组
 #     （own header → 项目头 → 标准库/三方），自动排序会打散分组并放大 diff。
-#   * ReflowComments: false —— 注释是按阅读节奏手工断行的；续行可以是
-#     `//（...` 这类全角标点起头，重排会改写措辞与换行。
+#   * ReflowComments: Never —— 注释是按阅读节奏手工断行的；续行可以是
+#     `//（...` 这类全角标点起头，重排会改写措辞与换行。（旧值 false 是 3.8 之前的
+#     布尔遗留写法，IDE schema 与新版文档都要求枚举：Never/IndentOnly/Always。）
 #   * AlignTrailingComments: {Kind: Leave} —— 行尾注释由作者手工对齐（部分块对齐、
 #     部分单空格），格式化器不应重新对齐或压缩。
 #   * AlignEscapedNewlines: DontAlign —— 宏续行的反斜杠紧跟内容，不按列右对齐；
@@ -23,7 +24,7 @@
 # 会被拉回代码缩进。对单文件格式化前先确认这些残余为零，否则不要 `-i`。
 BasedOnStyle: WebKit
 SortIncludes: Never
-ReflowComments: false
+ReflowComments: Never
 AlignTrailingComments:
   Kind: Leave
 AlignEscapedNewlines: DontAlign
