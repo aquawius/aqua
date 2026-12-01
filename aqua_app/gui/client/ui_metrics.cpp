@@ -89,17 +89,6 @@ DemoMetrics demo_metrics()
 
 } // namespace
 
-float mono_size(const UiState& s)
-{
-    // 比例与基线补偿都在 common/ui_format（server 端用同一份，数值列才对得齐）。
-    return mono_size_for(s.appearance.font_size);
-}
-
-float mono_baseline_dy(const UiState& s)
-{
-    return mono_baseline_dy_for(s.font_mono, mono_size(s));
-}
-
 ImVec4 water_color(double level)
 {
     if (level < 0.12) {
@@ -371,36 +360,6 @@ void draw_metric_grid(const UiState& s, const MetricId* ids, int count, int pair
 
 namespace {
 
-// 一张两列统计表的开 / 收（各分节共用同一宽度：键列固定 148px）。
-// 尺寸策略一律 SizingStretchSame + 显式权重 1.0：值列只有一列，"Same" 就等于
-// "吃掉剩余宽度"。**不要**靠 SizingStretchProp 的"按内容自动定权"——那条路要
-// 等 imgui 在后续帧量完内容宽度，头几帧权重还是 0，值列会被压成几个像素（设置
-// →统计的「说明」列、设置→高级的滑条列都这么塌过，2026-10-18 截图实测）。
-bool begin_stat_table(const char* id)
-{
-    if (!ImGui::BeginTable(id, 2,
-            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg
-                | ImGuiTableFlags_SizingStretchSame)) {
-        return false;
-    }
-    ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthFixed, 112.0f);
-    ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    return true;
-}
-
-// 「键 / 值」一行：值用等宽字（数字对齐）。
-void stat_row_text(const UiState& s, const char* key, const std::string& text)
-{
-    ImGui::TableNextRow();
-    ImGui::TableNextColumn();
-    ImGui::TextUnformatted(key);
-    ImGui::TableNextColumn();
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + mono_baseline_dy(s));
-    ImGui::PushFont(s.font_mono, mono_size(s));
-    ImGui::TextUnformatted(text.c_str());
-    ImGui::PopFont();
-}
-
 // 编码枚举 → 显示名（common/ui_format 唯一定义）。
 std::string remote_encoding_name(int enc)
 {
@@ -564,20 +523,20 @@ void draw_stats_tab(const UiState& s)
 
         if (begin_stat_table("##stats_format")) {
             // 运行时状态（对称 server 同序）。
-            stat_row_text(s, "运行时", text(std::string(runtime_state_text(d.state))));
-            stat_row_text(s, "音频错误", text(std::string(aqua::audio::audio_error_name(
+            stat_row(s, "运行时", text(std::string(runtime_state_text(d.state))));
+            stat_row(s, "音频错误", text(std::string(aqua::audio::audio_error_name(
                 d.switch_result.last_error))));
-            stat_row_text(s, "诊断格式", text(format_printf("%d",
+            stat_row(s, "诊断格式", text(format_printf("%d",
                 aqua::diagnostics::ClientDiagnosticsSnapshot::kDiagFormat)));
-            stat_row_text(s, "播放运行", text(std::string(d.playback_running ? "是" : "否")));
-            stat_row_text(s, "播放状态", text(std::string(playback_state_text(d.playback_state))));
+            stat_row(s, "播放运行", text(std::string(d.playback_running ? "是" : "否")));
+            stat_row(s, "播放状态", text(std::string(playback_state_text(d.playback_state))));
             // 格式六元组：一行一指标。
-            stat_row_text(s, "编码", text(has_fmt ? codec : "-"));
-            stat_row_text(s, "采样率", text(has_fmt ? format_sample_rate(sr) : "-"));
-            stat_row_text(s, "声道", text(has_fmt ? format_channels(ch) : "-"));
-            stat_row_text(s, "编码输入", text(has_fmt ? encoding : "-"));
-            stat_row_text(s, "码率", text((has_fmt && kbps > 0) ? format_printf("%d kbps", kbps) : "-"));
-            stat_row_text(s, "每包时长", text((has_fmt && packet_ms > 0.0)
+            stat_row(s, "编码", text(has_fmt ? codec : "-"));
+            stat_row(s, "采样率", text(has_fmt ? format_sample_rate(sr) : "-"));
+            stat_row(s, "声道", text(has_fmt ? format_channels(ch) : "-"));
+            stat_row(s, "编码输入", text(has_fmt ? encoding : "-"));
+            stat_row(s, "码率", text((has_fmt && kbps > 0) ? format_printf("%d kbps", kbps) : "-"));
+            stat_row(s, "每包时长", text((has_fmt && packet_ms > 0.0)
                 ? format_ms(packet_ms) : "-"));
             ImGui::EndTable();
         }
@@ -588,7 +547,7 @@ void draw_stats_tab(const UiState& s)
     if (begin_stat_table("##stats_metrics")) {
         for (int i = 0; i < kMetricIdCount; ++i) {
             const MetricId id = static_cast<MetricId>(i);
-            stat_row_text(s, metric_label(id), metric_text(s, id));
+            stat_row(s, metric_label(id), metric_text(s, id));
         }
         ImGui::EndTable();
     }
@@ -597,23 +556,23 @@ void draw_stats_tab(const UiState& s)
     // ---- 会话（对称 server 的「会话」段：一行一指标）----
     ImGui::SeparatorText("会话");
     if (begin_stat_table("##stats_session")) {
-        stat_row_text(s, "会话号", text(s.session.session_id != 0
+        stat_row(s, "会话号", text(s.session.session_id != 0
                 ? format_printf("0x%08X", static_cast<unsigned>(s.session.session_id))
                 : std::string()));
         // 流号与 SSRC 同属一条流的身份，强相关放一行。
-        stat_row_text(s, "流 / SSRC", text(s.session.stream_id != 0
+        stat_row(s, "流 / SSRC", text(s.session.stream_id != 0
                 ? format_printf("#%u / 0x%08X", s.session.stream_id,
                       static_cast<unsigned>(s.session.ssrc))
                 : std::string()));
-        stat_row_text(s, "数据面", text(s.session.data_plane));
-        stat_row_text(s, "路由", text(std::string(route_text(d.route_mode))));
+        stat_row(s, "数据面", text(s.session.data_plane));
+        stat_row(s, "路由", text(std::string(route_text(d.route_mode))));
         const std::string requested = d.requested_device_id.value();
-        stat_row_text(s, "请求设备", text(requested.empty() ? std::string("跟随系统") : requested));
+        stat_row(s, "请求设备", text(requested.empty() ? std::string("跟随系统") : requested));
         const std::string actual = d.stream.device_id.value();
-        stat_row_text(s, "实际设备", text(actual.empty() ? std::string("-") : actual));
-        stat_row_text(s, "切换序号", text(format_printf("%u", d.switch_seq)));
+        stat_row(s, "实际设备", text(actual.empty() ? std::string("-") : actual));
+        stat_row(s, "切换序号", text(format_printf("%u", d.switch_seq)));
         // 最近切换：结果 + 原因 + 耗时是一笔事务的三个面，强相关放一行。
-        stat_row_text(s, "最近切换", text(d.switch_result.outcome
+        stat_row(s, "最近切换", text(d.switch_result.outcome
                 == aqua::audio::SwitchOutcome::None
             ? std::string("尚无")
             : format_printf("%s / %s / %u ms",
@@ -629,23 +588,23 @@ void draw_stats_tab(const UiState& s)
         const std::string request_opus = s.request_opus_kbps > 0
             ? std::to_string(s.request_opus_kbps) + " kbps"
             : std::string("自动");
-        stat_row_text(s, "请求", text(format_printf("%s / 打包 %s / Opus %s",
+        stat_row(s, "请求", text(format_printf("%s / 打包 %s / Opus %s",
             request_codec, request_packet.c_str(), request_opus.c_str())));
         // 远端格式：一行一指标（与上面的格式六元组同构）。
         const bool has_remote = d.remote.sample_rate > 0;
-        stat_row_text(s, "远端编码", text(has_remote
+        stat_row(s, "远端编码", text(has_remote
                 ? std::string(remote_encoding_name(d.remote.encoding))
                 : std::string("-")));
-        stat_row_text(s, "远端采样率", text(has_remote
+        stat_row(s, "远端采样率", text(has_remote
                 ? format_sample_rate(static_cast<int>(d.remote.sample_rate))
                 : std::string("-")));
-        stat_row_text(s, "远端声道", text(has_remote
+        stat_row(s, "远端声道", text(has_remote
                 ? format_channels(static_cast<int>(d.remote.channels))
                 : std::string("-")));
-        stat_row_text(s, "远端码率", text(has_remote && d.remote.bitrate_kbps > 0
+        stat_row(s, "远端码率", text(has_remote && d.remote.bitrate_kbps > 0
                 ? format_printf("%u kbps", d.remote.bitrate_kbps)
                 : std::string("-")));
-        stat_row_text(s, "远端每包", text(has_remote ? format_ms(remote_packet_ms())
+        stat_row(s, "远端每包", text(has_remote ? format_ms(remote_packet_ms())
                 : std::string("-")));
         ImGui::EndTable();
     }
@@ -654,211 +613,211 @@ void draw_stats_tab(const UiState& s)
     if (begin_stat_table("##stats_net")) {
         const auto& t = d.net.transport;
         // 传输计数：与 server 的「数据面（合计）」同一组名字、同一顺序。
-        stat_row_text(s, "收包", text(format_printf("%llu", u64(t.rx_packets))));
-        stat_row_text(s, "收字节", text(format_bytes(t.rx_bytes)));
-        stat_row_text(s, "收错误", text(format_printf("%llu", u64(t.rx_errors))));
-        stat_row_text(s, "不可达", text(format_printf("%llu", u64(t.rx_unreachable))));
-        stat_row_text(s, "发包", text(format_printf("%llu", u64(t.tx_packets))));
-        stat_row_text(s, "发字节", text(format_bytes(t.tx_bytes)));
-        stat_row_text(s, "发错误", text(format_printf("%llu", u64(t.tx_errors))));
-        stat_row_text(s, "发丢弃", text(format_printf("%llu", u64(t.tx_dropped))));
-        stat_row_text(s, "入队失败", text(format_printf("%llu", u64(t.tx_enqueue_failures))));
-        stat_row_text(s, "发送队列深度", text(format_printf("%zu", t.tx_queue_depth)));
+        stat_row(s, "收包", text(format_printf("%llu", u64(t.rx_packets))));
+        stat_row(s, "收字节", text(format_bytes(t.rx_bytes)));
+        stat_row(s, "收错误", text(format_printf("%llu", u64(t.rx_errors))));
+        stat_row(s, "不可达", text(format_printf("%llu", u64(t.rx_unreachable))));
+        stat_row(s, "发包", text(format_printf("%llu", u64(t.tx_packets))));
+        stat_row(s, "发字节", text(format_bytes(t.tx_bytes)));
+        stat_row(s, "发错误", text(format_printf("%llu", u64(t.tx_errors))));
+        stat_row(s, "发丢弃", text(format_printf("%llu", u64(t.tx_dropped))));
+        stat_row(s, "入队失败", text(format_printf("%llu", u64(t.tx_enqueue_failures))));
+        stat_row(s, "发送队列深度", text(format_printf("%zu", t.tx_queue_depth)));
         // 接收退避：两个量强相关（退避阶梯的控制变量 + 最近一次错误码）。
-        stat_row_text(s, "接收退避", text(format_printf("连续 %u 次 / 错误码 %d",
+        stat_row(s, "接收退避", text(format_printf("连续 %u 次 / 错误码 %d",
             d.net_ex.rx_consecutive_errors, d.net_ex.rx_last_error_code)));
         // 心跳（客户端是发送方：建连 + 稳态探活）。
-        stat_row_text(s, "心跳 ACK", text(format_printf("%llu", u64(d.net.heartbeat_ack_count))));
-        stat_row_text(s, "连续 miss", text(format_printf("%u", d.net.heartbeat_ack_misses)));
-        stat_row_text(s, "距上次 ACK", text(format_printf("%lld ms",
+        stat_row(s, "心跳 ACK", text(format_printf("%llu", u64(d.net.heartbeat_ack_count))));
+        stat_row(s, "连续 miss", text(format_printf("%u", d.net.heartbeat_ack_misses)));
+        stat_row(s, "距上次 ACK", text(format_printf("%lld ms",
             static_cast<long long>(d.net.heartbeat_ack_age_ms))));
-        stat_row_text(s, "心跳失败", text(std::string(d.net.heartbeat_failed ? "是" : "否")));
-        stat_row_text(s, "握手发送", text(format_printf("%llu",
+        stat_row(s, "心跳失败", text(std::string(d.net.heartbeat_failed ? "是" : "否")));
+        stat_row(s, "握手发送", text(format_printf("%llu",
             u64(d.net.heartbeat_handshake_send_attempts))));
-        stat_row_text(s, "miss 事件", text(format_printf("%llu",
+        stat_row(s, "miss 事件", text(format_printf("%llu",
             u64(d.net.heartbeat_ack_miss_events))));
         // datagram 分类。
-        stat_row_text(s, "音频帧", text(format_printf("%llu", u64(d.net.audio_frames_accepted))));
-        stat_row_text(s, "缺口事件", text(format_printf("%llu",
+        stat_row(s, "音频帧", text(format_printf("%llu", u64(d.net.audio_frames_accepted))));
+        stat_row(s, "缺口事件", text(format_printf("%llu",
             u64(d.net.rx_audio_sequence_gap_events))));
-        stat_row_text(s, "缺帧", text(format_printf("%llu",
+        stat_row(s, "缺帧", text(format_printf("%llu",
             u64(d.net.rx_audio_sequence_missing_frames))));
-        stat_row_text(s, "格式错误", text(format_printf("%llu", u64(d.net.malformed_datagrams))));
-        stat_row_text(s, "未知发送者", text(format_printf("%llu",
+        stat_row(s, "格式错误", text(format_printf("%llu", u64(d.net.malformed_datagrams))));
+        stat_row(s, "未知发送者", text(format_printf("%llu",
             u64(d.net.unexpected_sender_datagrams))));
-        stat_row_text(s, "错会话 ACK", text(format_printf("%llu", u64(d.net.wrong_session_acks))));
-        stat_row_text(s, "载荷不符", text(format_printf("%llu",
+        stat_row(s, "错会话 ACK", text(format_printf("%llu", u64(d.net.wrong_session_acks))));
+        stat_row(s, "载荷不符", text(format_printf("%llu",
             u64(d.net.audio_payload_mismatches))));
-        stat_row_text(s, "非音频", text(format_printf("%llu", u64(d.net.non_audio_datagrams))));
+        stat_row(s, "非音频", text(format_printf("%llu", u64(d.net.non_audio_datagrams))));
         // estimator（纯观测）。
-        stat_row_text(s, "est 包", text(format_printf("%llu", u64(d.net_ex.estimator_packets))));
-        stat_row_text(s, "est 缺口", text(format_printf("%llu", u64(d.net_ex.estimator_gap_events))));
-        stat_row_text(s, "est 缺包", text(format_printf("%llu",
+        stat_row(s, "est 包", text(format_printf("%llu", u64(d.net_ex.estimator_packets))));
+        stat_row(s, "est 缺口", text(format_printf("%llu", u64(d.net_ex.estimator_gap_events))));
+        stat_row(s, "est 缺包", text(format_printf("%llu",
             u64(d.net_ex.estimator_missing_packets))));
-        stat_row_text(s, "est 时间线跳变", text(format_printf("%llu",
+        stat_row(s, "est 时间线跳变", text(format_printf("%llu",
             u64(d.net_ex.estimator_timeline_gap_events))));
-        stat_row_text(s, "est 跳帧", text(format_printf("%llu",
+        stat_row(s, "est 跳帧", text(format_printf("%llu",
             u64(d.net_ex.estimator_timeline_gap_packets))));
-        stat_row_text(s, "est jitter", text(format_ms(d.net.estimator_jitter_ms)));
-        stat_row_text(s, "est base delay", text(format_ms(d.net.estimator_base_delay_ms)));
-        stat_row_text(s, "est transit", text(format_ms(d.net.estimator_transit_ms)));
-        stat_row_text(s, "est transit level", text(format_ms(d.net.estimator_transit_level_ms)));
-        stat_row_text(s, "est 台阶事件", text(format_printf("%llu",
+        stat_row(s, "est jitter", text(format_ms(d.net.estimator_jitter_ms)));
+        stat_row(s, "est base delay", text(format_ms(d.net.estimator_base_delay_ms)));
+        stat_row(s, "est transit", text(format_ms(d.net.estimator_transit_ms)));
+        stat_row(s, "est transit level", text(format_ms(d.net.estimator_transit_level_ms)));
+        stat_row(s, "est 台阶事件", text(format_printf("%llu",
             u64(d.net.estimator_transit_step_events))));
-        stat_row_text(s, "est 最近台阶", text(format_ms(d.net.estimator_last_transit_step_ms)));
-        stat_row_text(s, "乱序", text(format_printf("%llu", u64(d.net.estimator_reordered_packets))));
-        stat_row_text(s, "重复", text(format_printf("%llu", u64(d.net.estimator_duplicate_packets))));
-        stat_row_text(s, "迟到", text(format_printf("%llu", u64(d.net.estimator_late_packets))));
+        stat_row(s, "est 最近台阶", text(format_ms(d.net.estimator_last_transit_step_ms)));
+        stat_row(s, "乱序", text(format_printf("%llu", u64(d.net.estimator_reordered_packets))));
+        stat_row(s, "重复", text(format_printf("%llu", u64(d.net.estimator_duplicate_packets))));
+        stat_row(s, "迟到", text(format_printf("%llu", u64(d.net.estimator_late_packets))));
         // marker。
-        stat_row_text(s, "marker 收到", text(format_printf("%llu",
+        stat_row(s, "marker 收到", text(format_printf("%llu",
             u64(d.net_ex.markers_received))));
-        stat_row_text(s, "marker 记录", text(format_printf("%llu",
+        stat_row(s, "marker 记录", text(format_printf("%llu",
             u64(d.net_ex.estimator_markers_noted))));
-        stat_row_text(s, "marker 确认跳变", text(format_printf("%llu",
+        stat_row(s, "marker 确认跳变", text(format_printf("%llu",
             u64(d.net_ex.estimator_marker_confirmed_skips))));
-        stat_row_text(s, "marker 仅启发式", text(format_printf("%llu",
+        stat_row(s, "marker 仅启发式", text(format_printf("%llu",
             u64(d.net_ex.estimator_marker_heuristic_only_skips))));
-        stat_row_text(s, "marker 仅 marker", text(format_printf("%llu",
+        stat_row(s, "marker 仅 marker", text(format_printf("%llu",
             u64(d.net_ex.estimator_marker_only_skips))));
         // loss 分账。
-        stat_row_text(s, "纯丢", text(format_printf("%llu",
+        stat_row(s, "纯丢", text(format_printf("%llu",
             u64(d.net_ex.estimator_loss_pure_events))));
-        stat_row_text(s, "早到", text(format_printf("%llu",
+        stat_row(s, "早到", text(format_printf("%llu",
             u64(d.net_ex.estimator_loss_early_events))));
-        stat_row_text(s, "迟到丢失", text(format_printf("%llu",
+        stat_row(s, "迟到丢失", text(format_printf("%llu",
             u64(d.net_ex.estimator_loss_delay_events))));
         // 对端。
-        stat_row_text(s, "对端", text(d.net_ex.learned_peer_endpoint.empty()
+        stat_row(s, "对端", text(d.net_ex.learned_peer_endpoint.empty()
                 ? std::string("-")
                 : d.net_ex.learned_peer_endpoint));
-        stat_row_text(s, "IP 族", text(format_printf("%d", d.net_ex.udp_family)));
-        stat_row_text(s, "base 已定", text(std::string(d.net_ex.estimator_base_set ? "是" : "否")));
+        stat_row(s, "IP 族", text(format_printf("%d", d.net_ex.udp_family)));
+        stat_row(s, "base 已定", text(std::string(d.net_ex.estimator_base_set ? "是" : "否")));
         ImGui::EndTable();
     }
     // ---- 播放窗口（client 独有：数据处理流程第一段）----
     ImGui::SeparatorText("播放窗口");
     if (begin_stat_table("##stats_playout")) {
         const auto& po = d.playout;
-        stat_row_text(s, "启用", text(std::string(po.enabled ? "是" : "否")));
-        stat_row_text(s, "播放状态", text(std::string(playout_state_text(po.playout_state))));
-        stat_row_text(s, "已锚定", text(std::string(po.anchored ? "是" : "否")));
-        stat_row_text(s, "播放序号", text(format_printf("%llu", u64(po.play_sequence))));
-        stat_row_text(s, "epoch", text(format_printf("%llu", u64(po.epoch))));
+        stat_row(s, "启用", text(std::string(po.enabled ? "是" : "否")));
+        stat_row(s, "播放状态", text(std::string(playout_state_text(po.playout_state))));
+        stat_row(s, "已锚定", text(std::string(po.anchored ? "是" : "否")));
+        stat_row(s, "播放序号", text(format_printf("%llu", u64(po.play_sequence))));
+        stat_row(s, "epoch", text(format_printf("%llu", u64(po.epoch))));
         // 策略开关。
         const char* rate_state = s.demo ? (s.playout_rate_control ? "开" : "关")
             : (s.session.rate_control_active ? "开"
                 : (s.playout_rate_control ? "关（编码不支持）" : "关"));
-        stat_row_text(s, "速率控制", text(std::string(rate_state)));
-        stat_row_text(s, "掩盖", text(std::string(s.playout_concealment ? "开" : "关")));
-        stat_row_text(s, "拼接", text(std::string(s.playout_splice ? "开" : "关")));
-        stat_row_text(s, "端点水位", text(format_printf("%.2f", s.endpoint_padding_periods)));
+        stat_row(s, "速率控制", text(std::string(rate_state)));
+        stat_row(s, "掩盖", text(std::string(s.playout_concealment ? "开" : "关")));
+        stat_row(s, "拼接", text(std::string(s.playout_splice ? "开" : "关")));
+        stat_row(s, "端点水位", text(format_printf("%.2f", s.endpoint_padding_periods)));
         // 容量几何。
-        stat_row_text(s, "容量槽", text(format_printf("%u", po.capacity_slots)));
-        stat_row_text(s, "容量时长", text(format_ms(po.capacity_slots * po.packet_ms)));
-        stat_row_text(s, "每槽", text(format_ms(po.packet_ms)));
+        stat_row(s, "容量槽", text(format_printf("%u", po.capacity_slots)));
+        stat_row(s, "容量时长", text(format_ms(po.capacity_slots * po.packet_ms)));
+        stat_row(s, "每槽", text(format_ms(po.packet_ms)));
         // 前沿：frontier 与 media_frontier 是同一前沿的两种口径，强相关放一行。
-        stat_row_text(s, "前沿", text(format_printf("%llu / media %llu",
+        stat_row(s, "前沿", text(format_printf("%llu / media %llu",
             u64(po.frontier), u64(po.media_frontier))));
         // lead：槽/毫秒是同一量的两种单位，强相关放一行；p50/p99/超双目标各一行。
-        stat_row_text(s, "lead", text(format_printf("%u 槽 / %.2f ms",
+        stat_row(s, "lead", text(format_printf("%u 槽 / %.2f ms",
             po.lead_slots, po.lead_ms)));
-        stat_row_text(s, "lead p50", text(format_ms(po.lead_p50_ms)));
-        stat_row_text(s, "lead p99", text(format_ms(po.lead_p99_ms)));
-        stat_row_text(s, "超双目标", text(format_printf("%llu", u64(po.lead_over_double_target))));
+        stat_row(s, "lead p50", text(format_ms(po.lead_p50_ms)));
+        stat_row(s, "lead p99", text(format_ms(po.lead_p99_ms)));
+        stat_row(s, "超双目标", text(format_printf("%llu", u64(po.lead_over_double_target))));
         // target：槽/毫秒同一量两种单位。
-        stat_row_text(s, "target", text(format_printf("%u 槽 / %.2f ms",
+        stat_row(s, "target", text(format_printf("%u 槽 / %.2f ms",
             po.target_slots, po.target_ms)));
-        stat_row_text(s, "初始 target", text(format_ms(po.init_target_ms)));
-        stat_row_text(s, "target 变更", text(format_printf("%llu", u64(po.target_changes))));
+        stat_row(s, "初始 target", text(format_ms(po.init_target_ms)));
+        stat_row(s, "target 变更", text(format_printf("%llu", u64(po.target_changes))));
         // 开播。
-        stat_row_text(s, "起始 lead", text(format_ms(po.start_lead_ms)));
-        stat_row_text(s, "开播跳过", text(format_ms(po.start_skip_ms)));
-        stat_row_text(s, "前推", text(format_printf("%llu", u64(po.forward_jumps))));
+        stat_row(s, "起始 lead", text(format_ms(po.start_lead_ms)));
+        stat_row(s, "开播跳过", text(format_ms(po.start_skip_ms)));
+        stat_row(s, "前推", text(format_printf("%llu", u64(po.forward_jumps))));
         // 重锚。
-        stat_row_text(s, "重锚次数", text(format_printf("%llu", u64(po.reanchor_count))));
-        stat_row_text(s, "重锚原因", text(std::string(reanchor_reason_text(po.last_reanchor_reason))));
-        stat_row_text(s, "前向重锚", text(format_printf("%llu", u64(po.forward_reanchors))));
-        stat_row_text(s, "流重启重锚", text(format_printf("%llu", u64(po.stream_restart_reanchors))));
-        stat_row_text(s, "deficit 触发", text(format_printf("%llu", u64(po.reanchor_deficit_posts))));
-        stat_row_text(s, "连续触发", text(format_printf("%llu", u64(po.reanchor_consecutive_posts))));
-        stat_row_text(s, "分数触发", text(format_printf("%llu", u64(po.reanchor_fraction_posts))));
-        stat_row_text(s, "冷却压制", text(format_printf("%llu", u64(po.reanchor_suppressed_cooldown))));
-        stat_row_text(s, "gate 压制", text(format_printf("%llu", u64(po.reanchor_suppressed_gate))));
+        stat_row(s, "重锚次数", text(format_printf("%llu", u64(po.reanchor_count))));
+        stat_row(s, "重锚原因", text(std::string(reanchor_reason_text(po.last_reanchor_reason))));
+        stat_row(s, "前向重锚", text(format_printf("%llu", u64(po.forward_reanchors))));
+        stat_row(s, "流重启重锚", text(format_printf("%llu", u64(po.stream_restart_reanchors))));
+        stat_row(s, "deficit 触发", text(format_printf("%llu", u64(po.reanchor_deficit_posts))));
+        stat_row(s, "连续触发", text(format_printf("%llu", u64(po.reanchor_consecutive_posts))));
+        stat_row(s, "分数触发", text(format_printf("%llu", u64(po.reanchor_fraction_posts))));
+        stat_row(s, "冷却压制", text(format_printf("%llu", u64(po.reanchor_suppressed_cooldown))));
+        stat_row(s, "gate 压制", text(format_printf("%llu", u64(po.reanchor_suppressed_gate))));
         // 时钟。
-        stat_row_text(s, "速率比", text(format_printf("%.5f", po.rate_ratio)));
-        stat_row_text(s, "drift", text(format_printf("%.1f ppm", po.drift_ppm)));
-        stat_row_text(s, "drift 有效", text(std::string(po.drift_valid ? "是" : "否")));
-        stat_row_text(s, "bl_ewma", text(format_ms(po.bl_ewma_ms)));
-        stat_row_text(s, "速率积分", text(format_printf("%.3f", po.rate_integral)));
+        stat_row(s, "速率比", text(format_printf("%.5f", po.rate_ratio)));
+        stat_row(s, "drift", text(format_printf("%.1f ppm", po.drift_ppm)));
+        stat_row(s, "drift 有效", text(std::string(po.drift_valid ? "是" : "否")));
+        stat_row(s, "bl_ewma", text(format_ms(po.bl_ewma_ms)));
+        stat_row(s, "速率积分", text(format_printf("%.3f", po.rate_integral)));
         // 地板。
-        stat_row_text(s, "drift 地板", text(format_ms(po.drift_floor_ms)));
-        stat_row_text(s, "target 地板", text(format_ms(po.target_floor_ms)));
-        stat_row_text(s, "gap p99", text(format_ms(po.arrival_gap_p99_ms)));
+        stat_row(s, "drift 地板", text(format_ms(po.drift_floor_ms)));
+        stat_row(s, "target 地板", text(format_ms(po.target_floor_ms)));
+        stat_row(s, "gap p99", text(format_ms(po.arrival_gap_p99_ms)));
         // 锁死几何。
-        stat_row_text(s, "play_floor", text(format_printf("%llu", u64(po.play_floor_slot))));
-        stat_row_text(s, "arrival ahead", text(format_printf("%lld",
+        stat_row(s, "play_floor", text(format_printf("%llu", u64(po.play_floor_slot))));
+        stat_row(s, "arrival ahead", text(format_printf("%lld",
             static_cast<long long>(po.arrival_ahead_slots))));
-        stat_row_text(s, "连续 OOW", text(format_printf("%u", po.consecutive_oow)));
-        stat_row_text(s, "T_max", text(format_printf("%u 槽", po.max_target_slots)));
-        stat_row_text(s, "headroom", text(format_printf("%u 槽", po.target_headroom_slots)));
+        stat_row(s, "连续 OOW", text(format_printf("%u", po.consecutive_oow)));
+        stat_row(s, "T_max", text(format_printf("%u 槽", po.max_target_slots)));
+        stat_row(s, "headroom", text(format_printf("%u 槽", po.target_headroom_slots)));
         // 最近 Drop：一笔事务的四个面，强相关放一行。
-        stat_row_text(s, "最近 Drop", text(format_printf("%s / T %u 槽 / gen %llu / lead %u 槽",
+        stat_row(s, "最近 Drop", text(format_printf("%s / T %u 槽 / gen %llu / lead %u 槽",
             drop_reason_text(po.last_drop_reason), po.last_drop_target_slots,
             u64(po.last_drop_target_gen), po.last_drop_lead_slots)));
         // 延迟。
-        stat_row_text(s, "播放年龄", text(format_ms(po.playout_age_ms)));
-        stat_row_text(s, "年龄 p99", text(format_ms(po.playout_age_p99_ms)));
-        stat_row_text(s, "年龄 max", text(format_ms(po.playout_age_max_ms)));
-        stat_row_text(s, "端到端", text(format_ms(po.e2e_ms)));
+        stat_row(s, "播放年龄", text(format_ms(po.playout_age_ms)));
+        stat_row(s, "年龄 p99", text(format_ms(po.playout_age_p99_ms)));
+        stat_row(s, "年龄 max", text(format_ms(po.playout_age_max_ms)));
+        stat_row(s, "端到端", text(format_ms(po.e2e_ms)));
         // 解码。
-        stat_row_text(s, "解码均值", text(format_printf("%.1f µs", po.decode_mean_us)));
-        stat_row_text(s, "解码 p99", text(format_printf("%.1f µs", po.decode_p99_us)));
-        stat_row_text(s, "解码 max", text(format_printf("%.1f µs", po.decode_max_us)));
+        stat_row(s, "解码均值", text(format_printf("%.1f µs", po.decode_mean_us)));
+        stat_row(s, "解码 p99", text(format_printf("%.1f µs", po.decode_p99_us)));
+        stat_row(s, "解码 max", text(format_printf("%.1f µs", po.decode_max_us)));
         // 消费。
-        stat_row_text(s, "pull 次数", text(format_printf("%llu", u64(po.pull_calls))));
-        stat_row_text(s, "pull 帧", text(format_printf("%llu", u64(po.pull_frames))));
-        stat_row_text(s, "pull 静音", text(format_printf("%llu", u64(po.pull_silence_frames))));
+        stat_row(s, "pull 次数", text(format_printf("%llu", u64(po.pull_calls))));
+        stat_row(s, "pull 帧", text(format_printf("%llu", u64(po.pull_frames))));
+        stat_row(s, "pull 静音", text(format_printf("%llu", u64(po.pull_silence_frames))));
         // 缺失与掩盖。
-        stat_row_text(s, "missing 槽", text(format_printf("%llu", u64(po.missing_slots))));
-        stat_row_text(s, "marker 槽", text(format_printf("%llu", u64(po.marker_slots))));
-        stat_row_text(s, "late", text(format_printf("%llu", u64(po.late))));
-        stat_row_text(s, "越窗", text(format_printf("%llu", u64(po.out_of_window))));
-        stat_row_text(s, "plc 槽", text(format_printf("%llu", u64(po.plc_slots))));
-        stat_row_text(s, "fill 槽", text(format_printf("%llu", u64(po.fill_slots))));
-        stat_row_text(s, "plc 失败", text(format_printf("%llu", u64(po.plc_fail_slots))));
-        stat_row_text(s, "解码失败", text(format_printf("%llu", u64(po.decode_fail_slots))));
-        stat_row_text(s, "underrun 占比", text(format_printf("%.2f%%", po.underrun_ratio * 100.0)));
-        stat_row_text(s, "fill duty", text(format_printf("%.2f%%", po.fill_duty * 100.0)));
-        stat_row_text(s, "源断档掩盖", text(format_printf("%llu", u64(po.conceal_source_slots))));
-        stat_row_text(s, "网络丢失掩盖", text(format_printf("%llu", u64(po.conceal_loss_slots))));
-        stat_row_text(s, "渲染断流", text(format_printf("%llu", u64(po.render_gap_events))));
+        stat_row(s, "missing 槽", text(format_printf("%llu", u64(po.missing_slots))));
+        stat_row(s, "marker 槽", text(format_printf("%llu", u64(po.marker_slots))));
+        stat_row(s, "late", text(format_printf("%llu", u64(po.late))));
+        stat_row(s, "越窗", text(format_printf("%llu", u64(po.out_of_window))));
+        stat_row(s, "plc 槽", text(format_printf("%llu", u64(po.plc_slots))));
+        stat_row(s, "fill 槽", text(format_printf("%llu", u64(po.fill_slots))));
+        stat_row(s, "plc 失败", text(format_printf("%llu", u64(po.plc_fail_slots))));
+        stat_row(s, "解码失败", text(format_printf("%llu", u64(po.decode_fail_slots))));
+        stat_row(s, "underrun 占比", text(format_printf("%.2f%%", po.underrun_ratio * 100.0)));
+        stat_row(s, "fill duty", text(format_printf("%.2f%%", po.fill_duty * 100.0)));
+        stat_row(s, "源断档掩盖", text(format_printf("%llu", u64(po.conceal_source_slots))));
+        stat_row(s, "网络丢失掩盖", text(format_printf("%llu", u64(po.conceal_loss_slots))));
+        stat_row(s, "渲染断流", text(format_printf("%llu", u64(po.render_gap_events))));
         // 恢复。
-        stat_row_text(s, "drop 次数", text(format_printf("%llu", u64(po.drop_events))));
-        stat_row_text(s, "drop 帧", text(format_printf("%llu", u64(po.drop_frames))));
-        stat_row_text(s, "resync 次数", text(format_printf("%llu", u64(po.resync_events))));
+        stat_row(s, "drop 次数", text(format_printf("%llu", u64(po.drop_events))));
+        stat_row(s, "drop 帧", text(format_printf("%llu", u64(po.drop_frames))));
+        stat_row(s, "resync 次数", text(format_printf("%llu", u64(po.resync_events))));
         // 观测。
-        stat_row_text(s, "rate 饱和", text(format_printf("%llu", u64(po.obs_rate_saturated))));
-        stat_row_text(s, "late deficit", text(format_printf("%lld",
+        stat_row(s, "rate 饱和", text(format_printf("%llu", u64(po.obs_rate_saturated))));
+        stat_row(s, "late deficit", text(format_printf("%lld",
             static_cast<long long>(po.obs_late_deficit))));
-        stat_row_text(s, "target 代次", text(format_printf("%llu", u64(po.target_generation))));
-        stat_row_text(s, "rate 状态", text(std::string(rate_state_text(po.rate_state))));
-        stat_row_text(s, "已饱和", text(std::string(po.rate_saturated ? "是" : "否")));
+        stat_row(s, "target 代次", text(format_printf("%llu", u64(po.target_generation))));
+        stat_row(s, "rate 状态", text(std::string(rate_state_text(po.rate_state))));
+        stat_row(s, "已饱和", text(std::string(po.rate_saturated ? "是" : "否")));
         ImGui::EndTable();
     }
     // ---- 源时钟（client 独有）----
     ImGui::SeparatorText("源时钟");
     if (begin_stat_table("##stats_source_clock")) {
         const auto& sc = d.source_clock;
-        stat_row_text(s, "有效", text(std::string(sc.valid ? "是" : "否")));
-        stat_row_text(s, "代次", text(format_printf("%llu", u64(sc.generation))));
-        stat_row_text(s, "gap 原因", text(std::string(gap_cause_text(sc.gap_cause))));
-        stat_row_text(s, "源静默", text(std::string(sc.source_silence ? "是" : "否")));
-        stat_row_text(s, "媒体前沿", text(format_printf("%llu", u64(sc.frontier_media))));
-        stat_row_text(s, "精确源前沿", text(format_printf("%llu", u64(sc.exact_source_media))));
-        stat_row_text(s, "播放头媒体", text(format_printf("%llu", u64(sc.playhead_media))));
-        stat_row_text(s, "marker 媒体", text(format_printf("%llu", u64(sc.marker_media))));
-        stat_row_text(s, "loss 事件", text(format_printf("%llu", u64(sc.loss_events))));
-        stat_row_text(s, "late deficit", text(format_printf("%lld",
+        stat_row(s, "有效", text(std::string(sc.valid ? "是" : "否")));
+        stat_row(s, "代次", text(format_printf("%llu", u64(sc.generation))));
+        stat_row(s, "gap 原因", text(std::string(gap_cause_text(sc.gap_cause))));
+        stat_row(s, "源静默", text(std::string(sc.source_silence ? "是" : "否")));
+        stat_row(s, "媒体前沿", text(format_printf("%llu", u64(sc.frontier_media))));
+        stat_row(s, "精确源前沿", text(format_printf("%llu", u64(sc.exact_source_media))));
+        stat_row(s, "播放头媒体", text(format_printf("%llu", u64(sc.playhead_media))));
+        stat_row(s, "marker 媒体", text(format_printf("%llu", u64(sc.marker_media))));
+        stat_row(s, "loss 事件", text(format_printf("%llu", u64(sc.loss_events))));
+        stat_row(s, "late deficit", text(format_printf("%lld",
             static_cast<long long>(sc.late_deficit))));
         ImGui::EndTable();
     }
@@ -866,40 +825,40 @@ void draw_stats_tab(const UiState& s)
     ImGui::SeparatorText("决策");
     if (begin_stat_table("##stats_decision")) {
         const auto& pd = d.playout_decision;
-        stat_row_text(s, "模式", text(pd.adaptive
+        stat_row(s, "模式", text(pd.adaptive
                 ? std::string("自适应")
                 : format_printf("固定 %.2f ms", pd.fixed_target_ms)));
         // 几何地板：槽/毫秒同一量两种单位，强相关放一行。
-        stat_row_text(s, "几何地板", text(format_printf("%u 槽 / %.1f ms",
+        stat_row(s, "几何地板", text(format_printf("%u 槽 / %.1f ms",
             pd.geometric_floor_slots, pd.geometric_floor_slots * d.playout.packet_ms)));
-        stat_row_text(s, "尾部 p99", text(format_ms(pd.tail_p99_ms)));
-        stat_row_text(s, "尾部样本", text(format_printf("%llu", u64(pd.tail_samples))));
-        stat_row_text(s, "stall 次数", text(format_printf("%llu", u64(pd.stall_events))));
-        stat_row_text(s, "stall 峰值", text(format_ms(pd.stall_peak_ms)));
-        stat_row_text(s, "最近 stall", text(format_ms(pd.last_stall_gap_ms)));
-        stat_row_text(s, "到达间隔", text(format_ms(pd.arrival_interval_ms)));
+        stat_row(s, "尾部 p99", text(format_ms(pd.tail_p99_ms)));
+        stat_row(s, "尾部样本", text(format_printf("%llu", u64(pd.tail_samples))));
+        stat_row(s, "stall 次数", text(format_printf("%llu", u64(pd.stall_events))));
+        stat_row(s, "stall 峰值", text(format_ms(pd.stall_peak_ms)));
+        stat_row(s, "最近 stall", text(format_ms(pd.last_stall_gap_ms)));
+        stat_row(s, "到达间隔", text(format_ms(pd.arrival_interval_ms)));
         ImGui::EndTable();
     }
     // ---- 播放消费（client 独有）----
     ImGui::SeparatorText("播放消费");
     if (begin_stat_table("##stats_playback")) {
         const auto& pb = d.playback;
-        stat_row_text(s, "pull 次数", text(format_printf("%llu", u64(pb.pull_calls))));
-        stat_row_text(s, "pull 帧", text(format_printf("%llu", u64(pb.pull_frames))));
-        stat_row_text(s, "pull 静音", text(format_printf("%llu", u64(pb.pull_silence_frames))));
-        stat_row_text(s, "格式溢出", text(format_printf("%llu", u64(pb.format_stage_overflows))));
+        stat_row(s, "pull 次数", text(format_printf("%llu", u64(pb.pull_calls))));
+        stat_row(s, "pull 帧", text(format_printf("%llu", u64(pb.pull_frames))));
+        stat_row(s, "pull 静音", text(format_printf("%llu", u64(pb.pull_silence_frames))));
+        stat_row(s, "格式溢出", text(format_printf("%llu", u64(pb.format_stage_overflows))));
         const auto& pe = d.playback_ex;
-        stat_row_text(s, "过期丢弃", text(format_printf("%llu", u64(pe.stale_events_dropped))));
-        stat_row_text(s, "空事件", text(format_printf("%llu", u64(pe.empty_event_skips))));
-        stat_row_text(s, "catchup 帧", text(format_printf("%u", pe.catchup_frames)));
-        stat_row_text(s, "catchup 最大", text(format_printf("%u", pe.catchup_frames_max)));
-        stat_row_text(s, "回调请求帧", text(format_printf("%u", pe.callback_frames)));
-        stat_row_text(s, "系统改采样率", text(std::string(pe.sample_rate_adjusted ? "是" : "否")));
-        stat_row_text(s, "回调耗时", text(format_printf("%.1f µs",
+        stat_row(s, "过期丢弃", text(format_printf("%llu", u64(pe.stale_events_dropped))));
+        stat_row(s, "空事件", text(format_printf("%llu", u64(pe.empty_event_skips))));
+        stat_row(s, "catchup 帧", text(format_printf("%u", pe.catchup_frames)));
+        stat_row(s, "catchup 最大", text(format_printf("%u", pe.catchup_frames_max)));
+        stat_row(s, "回调请求帧", text(format_printf("%u", pe.callback_frames)));
+        stat_row(s, "系统改采样率", text(std::string(pe.sample_rate_adjusted ? "是" : "否")));
+        stat_row(s, "回调耗时", text(format_printf("%.1f µs",
             static_cast<double>(pe.callback_cost_ns) / 1000.0)));
-        stat_row_text(s, "回调耗时最大", text(format_printf("%.1f µs",
+        stat_row(s, "回调耗时最大", text(format_printf("%.1f µs",
             static_cast<double>(pe.callback_cost_max_ns) / 1000.0)));
-        stat_row_text(s, "回调超时", text(format_printf("%llu", u64(pe.callback_overruns))));
+        stat_row(s, "回调超时", text(format_printf("%llu", u64(pe.callback_overruns))));
         ImGui::EndTable();
     }
     // ---- 输出流（client 独有）----
@@ -907,55 +866,55 @@ void draw_stats_tab(const UiState& s)
     if (begin_stat_table("##stats_stream")) {
         const auto& st = d.stream;
         const auto& ex = d.stream_ex;
-        stat_row_text(s, "后端", text(std::string(stream_backend_text(st.backend))));
-        stat_row_text(s, "性能模式", text(std::string(performance_text(st.performance_mode))));
-        stat_row_text(s, "采样率", text(format_sample_rate(static_cast<int>(st.sample_rate))));
-        stat_row_text(s, "声道", text(format_printf("%u", st.channels)));
-        stat_row_text(s, "burst 帧", text(format_printf("%u", st.frames_per_burst)));
-        stat_row_text(s, "缓冲容量", text(format_printf("%u 帧", st.buffer_capacity_frames)));
-        stat_row_text(s, "缓冲大小", text(format_printf("%u 帧", st.buffer_size_frames)));
-        stat_row_text(s, "输出压帧", text(format_printf("%u 帧", st.output_buffering_frames)));
+        stat_row(s, "后端", text(std::string(stream_backend_text(st.backend))));
+        stat_row(s, "性能模式", text(std::string(performance_text(st.performance_mode))));
+        stat_row(s, "采样率", text(format_sample_rate(static_cast<int>(st.sample_rate))));
+        stat_row(s, "声道", text(format_printf("%u", st.channels)));
+        stat_row(s, "burst 帧", text(format_printf("%u", st.frames_per_burst)));
+        stat_row(s, "缓冲容量", text(format_printf("%u 帧", st.buffer_capacity_frames)));
+        stat_row(s, "缓冲大小", text(format_printf("%u 帧", st.buffer_size_frames)));
+        stat_row(s, "输出压帧", text(format_printf("%u 帧", st.output_buffering_frames)));
         // 引擎周期：五个几何值是同一配置面，强相关放一行。
-        stat_row_text(s, "引擎周期", text(format_printf("选定 %u / 默认 %u / 基本 %u / 最小 %u / 最大 %u",
+        stat_row(s, "引擎周期", text(format_printf("选定 %u / 默认 %u / 基本 %u / 最小 %u / 最大 %u",
             ex.engine_period_frames, ex.engine_period_default_frames,
             ex.engine_period_fundamental_frames, ex.engine_period_min_frames,
             ex.engine_period_max_frames)));
-        stat_row_text(s, "引擎重采样", text(std::string(ex.engine_resampling ? "是" : "否")));
-        stat_row_text(s, "mix 采样率", text(format_printf("%u Hz", ex.mix_sample_rate)));
-        stat_row_text(s, "mix 声道", text(format_printf("%u", ex.mix_channels)));
-        stat_row_text(s, "端点延迟", text(format_printf("%.1f µs",
+        stat_row(s, "引擎重采样", text(std::string(ex.engine_resampling ? "是" : "否")));
+        stat_row(s, "mix 采样率", text(format_printf("%u Hz", ex.mix_sample_rate)));
+        stat_row(s, "mix 声道", text(format_printf("%u", ex.mix_channels)));
+        stat_row(s, "端点延迟", text(format_printf("%.1f µs",
             static_cast<double>(ex.endpoint_latency_ns) / 1000.0)));
-        stat_row_text(s, "时钟位置", text(format_printf("%llu", u64(ex.clock_position_ticks))));
-        stat_row_text(s, "时钟频率", text(format_printf("%llu Hz", u64(ex.clock_frequency_hz))));
-        stat_row_text(s, "回调次数", text(format_printf("%llu", u64(st.callback_count))));
+        stat_row(s, "时钟位置", text(format_printf("%llu", u64(ex.clock_position_ticks))));
+        stat_row(s, "时钟频率", text(format_printf("%llu Hz", u64(ex.clock_frequency_hz))));
+        stat_row(s, "回调次数", text(format_printf("%llu", u64(st.callback_count))));
 #ifdef _WIN32
         // WASAPI 不统计 xrun；0 是"未统计"哨兵，不能显示成真实测量值。
-        stat_row_text(s, "xrun", text(std::string("—")));
+        stat_row(s, "xrun", text(std::string("—")));
 #else
-        stat_row_text(s, "xrun", text(format_printf("%llu", u64(st.xrun_count))));
+        stat_row(s, "xrun", text(format_printf("%llu", u64(st.xrun_count))));
 #endif
-        stat_row_text(s, "当前 padding", text(format_printf("%u 帧", st.current_padding_frames)));
-        stat_row_text(s, "设备", text(st.device_id.value()));
+        stat_row(s, "当前 padding", text(format_printf("%u 帧", st.current_padding_frames)));
+        stat_row(s, "设备", text(st.device_id.value()));
         ImGui::EndTable();
     }
     // ---- lead 趋势（client 独有）----
     ImGui::SeparatorText("lead 趋势");
     if (begin_stat_table("##stats_lead_trend")) {
         const auto& lt = d.lead_trend;
-        stat_row_text(s, "斜率", text(format_printf("%.2f ms/min", lt.slope_ms_per_min)));
-        stat_row_text(s, "样本数", text(format_printf("%u", lt.samples)));
-        stat_row_text(s, "窗口", text(format_printf("%.0f s", lt.window_seconds)));
-        stat_row_text(s, "水位均值", text(format_ms(lt.mean_ms)));
-        stat_row_text(s, "水位最小", text(format_ms(lt.min_ms)));
-        stat_row_text(s, "水位最大", text(format_ms(lt.max_ms)));
-        stat_row_text(s, "残差", text(format_ms(lt.residual_std_ms)));
+        stat_row(s, "斜率", text(format_printf("%.2f ms/min", lt.slope_ms_per_min)));
+        stat_row(s, "样本数", text(format_printf("%u", lt.samples)));
+        stat_row(s, "窗口", text(format_printf("%.0f s", lt.window_seconds)));
+        stat_row(s, "水位均值", text(format_ms(lt.mean_ms)));
+        stat_row(s, "水位最小", text(format_ms(lt.min_ms)));
+        stat_row(s, "水位最大", text(format_ms(lt.max_ms)));
+        stat_row(s, "残差", text(format_ms(lt.residual_std_ms)));
         ImGui::EndTable();
     }
     // ---- 延迟账本 ----
     ImGui::SeparatorText("延迟账本");
     if (begin_stat_table("##stats_ledger")) {
         if (!live || d.ledger.empty()) {
-            stat_row_text(s, "账本", "-");
+            stat_row(s, "账本", "-");
         } else {
             for (std::size_t i = 0; i < d.ledger.count(); ++i) {
                 const auto& stage = d.ledger.stages()[i];
@@ -970,14 +929,14 @@ void draw_stats_tab(const UiState& s)
                 if (!stage.counted) {
                     label += "（参考）";
                 }
-                stat_row_text(s, label.c_str(),
+                stat_row(s, label.c_str(),
                     stage.known ? format_ms(stage.ms) : std::string("未埋点"));
             }
-            stat_row_text(s, "各段之和", format_ms(d.ledger.sum_ms()));
-            stat_row_text(s, "总延迟", d.ledger.total_measured()
+            stat_row(s, "各段之和", format_ms(d.ledger.sum_ms()));
+            stat_row(s, "总延迟", d.ledger.total_measured()
                     ? format_ms(d.ledger.total_ms())
                     : format_ms(d.ledger.sum_ms()) + "（无独立测量，等于各段之和）");
-            stat_row_text(s, "未归因", format_ms(d.ledger.unaccounted_ms()));
+            stat_row(s, "未归因", format_ms(d.ledger.unaccounted_ms()));
         }
         ImGui::EndTable();
     }

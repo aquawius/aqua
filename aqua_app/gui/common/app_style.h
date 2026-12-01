@@ -51,6 +51,22 @@ const char* density_name(Density density);
 ImVec4 semantic_warn();
 ImVec4 semantic_error();
 
+// 语义色缓存指针（stat_row 的 color 参数要指针，semantic_warn() 返回值）。
+// 缓存到函数局部 static 再取址：调用点与使用点之间没有改主题的地方，安全且
+// 不用在每个调用点写一行局部变量。inline 函数的 static 跨 TU 唯一。
+inline const ImVec4* tone_warn()
+{
+    static ImVec4 color;
+    color = semantic_warn();
+    return &color;
+}
+inline const ImVec4* tone_error()
+{
+    static ImVec4 color;
+    color = semantic_error();
+    return &color;
+}
+
 } // namespace aqua::gui
 
 #endif // AQUA_APP_GUI_APP_STYLE_H

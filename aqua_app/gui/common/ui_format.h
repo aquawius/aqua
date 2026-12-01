@@ -30,6 +30,63 @@ float mono_size_for(int ui_font_size);
 // Consolas 数值会浮高 4px），直接顶对齐看着就是"数字比标签高一点"。
 float mono_baseline_dy_for(ImFont* mono, float mono_px);
 
+// 状态结构取齐入口：任何带 font_mono + appearance.font_size 的状态
+// （client 的 UiState、server 的 ServerUiState）都从这两个函数拿等宽字号 /
+// 基线补偿——两端同一入口，统计表 / 遥测行 / 格式行的排版代码不再各写一份
+// 取值路径（此前 client 走 mono_size(s)、server 直接走 mono_size_for(...)）。
+template <typename State>
+float mono_size(const State& s)
+{
+    return mono_size_for(s.appearance.font_size);
+}
+
+template <typename State>
+float mono_baseline_dy(const State& s)
+{
+    return mono_baseline_dy_for(s.font_mono, mono_size_for(s.appearance.font_size));
+}
+
+// ---- 两列统计表（键 / 值）----
+// client 统计页与 server 诊断卡共用的表格基建。此前两端各写一份
+// （ui_metrics.cpp 的 stat_row_text / ui_server_cards.cpp 的 stat_row），
+// 字号取值路径还不同——mono_size 入口统一后合成这一份。
+
+// 一张两列统计表的开：键列固定宽度、值列吃剩余宽度。
+// 尺寸策略一律 SizingStretchSame + 显式权重 1.0：值列只有一列，"Same" 就等于
+// "吃掉剩余宽度"。**不要**靠 SizingStretchProp 的"按内容自动定权"——那条路要
+// 等 imgui 在后续帧量完内容宽度，头几帧权重还是 0，值列会被压成几个像素
+// （设置→统计的「说明」列、设置→高级的滑条列都这么塌过，2026-10-18 截图实测）。
+inline bool begin_stat_table(const char* id, float label_width = 112.0f)
+{
+    if (!ImGui::BeginTable(id, 2,
+            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg
+                | ImGuiTableFlags_SizingStretchSame)) {
+        return false;
+    }
+    ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthFixed, label_width);
+    ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 1.0f);
+    return true;
+}
+
+// 「键 / 值」一行：值用等宽字（数字对齐），可选语义色（tone_warn() / tone_error()）。
+template <typename State>
+void stat_row(const State& s, const char* key, const std::string& value,
+    const ImVec4* color = nullptr)
+{
+    ImGui::TableNextRow();
+    ImGui::TableNextColumn();
+    ImGui::TextUnformatted(key);
+    ImGui::TableNextColumn();
+    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + mono_baseline_dy(s));
+    ImGui::PushFont(s.font_mono, mono_size(s));
+    if (color != nullptr) {
+        ImGui::TextColored(*color, "%s", value.c_str());
+    } else {
+        ImGui::TextUnformatted(value.c_str());
+    }
+    ImGui::PopFont();
+}
+
 
 // 字节数 → "512 B" / "1.5 KB" / "12.34 MB"（裸数字读不出量级）。
 std::string format_bytes(std::uint64_t bytes);

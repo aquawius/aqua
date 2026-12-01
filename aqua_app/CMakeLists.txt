@@ -124,10 +124,12 @@ if (AQUA_BUILD_GUI)
     #   ui_log_panel.cpp 日志面板（认 LogView，不认 UiState）
     #   ui_format.cpp    字节 / 时长 / 采样率 / 声道 / 等宽基线
     #   settings_io.cpp  key=value 读写 + 用户数据目录 + 原子替换
+    #   app_frame_loop.cpp 帧率节流 / fps 滑窗 / 设置 debounce（两端主循环骨架）
     add_library(aqua_gui_common STATIC
             gui/common/app_style.cpp
             gui/common/ui_about.cpp
             gui/common/app_window.cpp
+            gui/common/app_frame_loop.cpp
             gui/common/log_buffer.cpp
             gui/common/log_sink.cpp
             gui/common/sdl_log_bridge.cpp

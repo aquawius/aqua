@@ -29,6 +29,7 @@
 
 #include "app_style.h"
 #include "app_settings.h"
+#include "app_frame_loop.h"
 #include "client_session.h"
 #include "log_buffer.h"
 #include "log_sink.h"
@@ -393,17 +394,8 @@ int main(int, char**)
         // 设置落盘：关框时立刻存一次；无论设置框是否打开，每 2 s 都检查一次
         // （debounce）——主界面的连接卡修改也会及时落盘。save_settings 会在序列化
         // 后比较文件内容，未变化时 no-op，因此不会每 2 s 无意义地改写文件。
-        const Uint64 now_save_ns = SDL_GetTicksNS();
-        if (settings_open_last && !ui.show_settings) {
-            if (!aqua::gui::save_settings(ui)) {
-                ui.show_settings = true;
-            }
-            last_settings_save_ns = now_save_ns;
-        } else if (now_save_ns - last_settings_save_ns >= 2000000000ull) {
-            aqua::gui::save_settings(ui);
-            last_settings_save_ns = now_save_ns;
-        }
-        settings_open_last = ui.show_settings;
+        aqua::gui::settings_debounce_tick(ui, settings_open_last, last_settings_save_ns,
+            aqua::gui::save_settings);
 
         ImGui::Render();
         SDL_SetRenderScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
@@ -420,17 +412,7 @@ int main(int, char**)
         // 下就是每隔 5 秒抖一下。列表晚一帧生效，界面无感。
         aqua::gui::poll_audio_devices(ui);
 
-        // 实测帧率（设置 → 外观显示）：0.5 s 滑窗，够快又不至于一直跳。
-        ++fps_window_frames;        {
-            const Uint64 now_ns = SDL_GetTicksNS();
-            const Uint64 span_ns = now_ns - fps_window_start_ns;
-            if (span_ns >= 500000000ull) {
-                ui.render_fps = static_cast<float>(
-                    static_cast<double>(fps_window_frames) * 1.0e9 / static_cast<double>(span_ns));
-                fps_window_start_ns = now_ns;
-                fps_window_frames = 0;
-            }
-        }
+        aqua::gui::fps_tick(fps_window_start_ns, fps_window_frames, ui.render_fps);
 
         if (screenshot_warmup > 0) {
             // 自动连接时先等连接真的建立（异步，3 帧预热远不够），再让曲线
@@ -461,87 +443,11 @@ int main(int, char**)
             }
         }
 
-        // ---- 帧率节流 ----
-        // 之前循环完全跟着显示器跑：这台机器是 180 Hz，于是稳定渲 180 fps——一个
-        // "看数字"的面板白画了 3 倍于需要的帧（实测 3.3% 单核；裸 CLI 只有 0.2%）。
-        // 目标帧率由设置 → 外观 →「刷新率」决定：
-        //   自适应 = 有输入后 1.5 s 内 60 fps、静止 15 fps（默认）
-        //   60 / 30 / 15 = 固定档；不限 = 不节流，只靠 vsync
-        // 等待切成 ≤4 ms 的薄片，薄片里继续抽事件，但**只有"急"的事件才提前出帧**：
-        //   · 点击 / 按键 / 滚轮 / 窗口事件 / 按住拖动 → 立刻出帧（跟手）；
-        //   · 单纯移动鼠标 → 只续命"活跃窗口"，不打断等待。
-        // 为什么后者重要：鼠标一动事件就是每几毫秒一个，见事件就 break 的话节流等于
-        // 不存在——实测"自适应"档下鼠标划过页面会跑 100+ fps（用户 2026-10-19 反馈）。
+        // ---- 帧率节流（common/app_frame_loop 的 pace_frame）----
         // 截图模式不节流：它按帧数预热 + 计数，节流会把 150 帧拖成十几秒。
         if (!done && screenshot_warmup <= 0) {
-            int target_fps = 0; // 0 = 不节流
-            switch (ui.appearance.frame_rate_mode) {
-            case 1:  target_fps = 60; break;
-            case 2:  target_fps = 30; break;
-            case 3:  target_fps = 15; break;
-            case 4:  target_fps = 0; break;
-            case 0:
-            default: target_fps = (SDL_GetTicks() - last_input_ms < 1500) ? 60 : 15; break;
-            }
-            // 自适应档且本帧判为"静止"：鼠标一动就缩短这一帧的等待（否则第一下移动
-            // 还要等满 66 ms 才看到 hover 反馈），但不会因此突破 60 fps。
-            const bool adaptive_idle = (ui.appearance.frame_rate_mode == 0 && target_fps == 15);
-            if (target_fps > 0) {
-                const Uint64 budget_ns = 1000000000ull / static_cast<Uint64>(target_fps);
-                Uint64 deadline_ns = frame_start_ns + budget_ns;
-                while (!done) {
-                    const Uint64 now_ns = SDL_GetTicksNS();
-                    if (now_ns >= deadline_ns) {
-                        break;
-                    }
-                    const Uint64 left_ms = (deadline_ns - now_ns) / 1000000ull;
-                    SDL_Delay(static_cast<Uint32>(std::clamp<Uint64>(left_ms, 1u, 4u)));
-                    SDL_Event e;
-                    bool any = false;
-                    bool urgent = false;
-                    bool motion = false;
-                    while (SDL_PollEvent(&e)) {
-                        any = true;
-                        ImGui_ImplSDL3_ProcessEvent(&e);
-                        switch (e.type) {
-                        case SDL_EVENT_MOUSE_MOTION:
-                            motion = true;
-                            // 按住拖动（滑条 / 选文字 / 拖窗口）必须跟手。
-                            urgent = urgent || (e.motion.state != 0);
-                            break;
-                        case SDL_EVENT_MOUSE_BUTTON_DOWN:
-                        case SDL_EVENT_MOUSE_BUTTON_UP:
-                        case SDL_EVENT_MOUSE_WHEEL:
-                        case SDL_EVENT_KEY_DOWN:
-                        case SDL_EVENT_KEY_UP:
-                        case SDL_EVENT_TEXT_INPUT:
-                            urgent = true;
-                            break;
-                        default:
-                            if (e.type >= SDL_EVENT_WINDOW_FIRST && e.type <= SDL_EVENT_WINDOW_LAST) {
-                                urgent = true; // 改变大小 / 曝光 / 失焦：要立即重画
-                            }
-                            break;
-                        }
-                        if (e.type == SDL_EVENT_QUIT) {
-                            done = true;
-                        }
-                        if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED
-                            && e.window.windowID == SDL_GetWindowID(window)) {
-                            done = true;
-                        }
-                    }
-                    if (any) {
-                        last_input_ms = SDL_GetTicks();
-                        if (adaptive_idle && motion) {
-                            deadline_ns = std::min<Uint64>(deadline_ns, SDL_GetTicksNS() + 16000000ull);
-                        }
-                        if (urgent) {
-                            break; // 急事：立刻出下一帧
-                        }
-                    }
-                }
-            }
+            aqua::gui::pace_frame(frame_start_ns, last_input_ms,
+                ui.appearance.frame_rate_mode, window, done);
         }
     }
 

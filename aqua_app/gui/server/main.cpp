@@ -21,6 +21,7 @@
 
 #include "app_style.h"
 #include "app_window.h"
+#include "app_frame_loop.h"
 #include "log_sink.h"
 #include "sdl_log_bridge.h"
 #include "server_session.h"
@@ -314,17 +315,8 @@ int main(int argc, char** argv)
 
         // 主界面的服务参数卡也每 2 s 检查保存（debounce），不必先打开设置框。
         // save_server_settings 对序列化后的内容做字节比较，未变化时 no-op。
-        const Uint64 now_save_ns = SDL_GetTicksNS();
-        if (settings_open_last && !ui.show_settings) {
-            if (!aqua::gui::save_server_settings(ui)) {
-                ui.show_settings = true;
-            }
-            last_settings_save_ns = now_save_ns;
-        } else if (now_save_ns - last_settings_save_ns >= 2000000000ull) {
-            aqua::gui::save_server_settings(ui);
-            last_settings_save_ns = now_save_ns;
-        }
-        settings_open_last = ui.show_settings;
+        aqua::gui::settings_debounce_tick(ui, settings_open_last, last_settings_save_ns,
+            aqua::gui::save_server_settings);
 
         ImGui::Render();
         SDL_SetRenderScale(renderer, io.DisplayFramebufferScale.x, io.DisplayFramebufferScale.y);
@@ -334,17 +326,7 @@ int main(int argc, char** argv)
         ImGui_ImplSDLRenderer3_RenderDrawData(ImGui::GetDrawData(), renderer);
         SDL_RenderPresent(renderer);
 
-        ++fps_window_frames;
-        {
-            const Uint64 now_ns = SDL_GetTicksNS();
-            const Uint64 span_ns = now_ns - fps_window_start_ns;
-            if (span_ns >= 500000000ull) {
-                ui.render_fps = static_cast<float>(
-                    static_cast<double>(fps_window_frames) * 1.0e9 / static_cast<double>(span_ns));
-                fps_window_start_ns = now_ns;
-                fps_window_frames = 0;
-            }
-        }
+        aqua::gui::fps_tick(fps_window_start_ns, fps_window_frames, ui.render_fps);
 
         // ---- 无头截图 ----
         if (!screenshot_dir.empty() && !done) {
@@ -365,53 +347,8 @@ int main(int argc, char** argv)
 
         // ---- 帧率节流（与服务端无关：这只是个看数字的窗口）----
         if (!done && screenshot_warmup <= 0) {
-            int target_fps = 0;
-            switch (ui.appearance.frame_rate_mode) {
-            case 1:  target_fps = 60; break;
-            case 2:  target_fps = 30; break;
-            case 3:  target_fps = 15; break;
-            case 4:  target_fps = 0; break;
-            case 0:
-            default: target_fps = (SDL_GetTicks() - last_input_ms < 1500) ? 60 : 15; break;
-            }
-            if (target_fps > 0) {
-                const Uint64 deadline_ns = frame_start_ns
-                    + 1000000000ull / static_cast<Uint64>(target_fps);
-                while (!done) {
-                    const Uint64 now_ns = SDL_GetTicksNS();
-                    if (now_ns >= deadline_ns) {
-                        break;
-                    }
-                    const Uint64 left_ms = (deadline_ns - now_ns) / 1000000ull;
-                    SDL_Delay(static_cast<Uint32>(std::clamp<Uint64>(left_ms, 1u, 4u)));
-                    SDL_Event e;
-                    bool urgent = false;
-                    while (SDL_PollEvent(&e)) {
-                        ImGui_ImplSDL3_ProcessEvent(&e);
-                        // 等待期间到达的任何事件都算"用户还在动"：自适应档据此回到
-                        // 60 fps。之前只在外层 poll 里记录输入，等待期间到达的鼠标
-                        // 移动被这里吞掉 ⇒ 一直动鼠标却始终停在 15 fps（用户反馈
-                        // "刷新率看起来不生效"就是这条）。固定档不受影响：这里只
-                        // 记录时间戳，不打断等待（break 仍只由 urgent 触发）。
-                        last_input_ms = SDL_GetTicks();
-                        if (e.type == SDL_EVENT_QUIT) {
-                            done = true;
-                        }
-                        if (e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED
-                            && e.window.windowID == SDL_GetWindowID(window)) {
-                            done = true;
-                        }
-                        // 单纯移动鼠标不打断等待（否则节流等于不存在）；点击 / 键
-                        // 盘 / 滚轮 / 窗口事件要立刻重画。
-                        if (e.type != SDL_EVENT_MOUSE_MOTION) {
-                            urgent = true;
-                        }
-                    }
-                    if (urgent) {
-                        break;
-                    }
-                }
-            }
+            aqua::gui::pace_frame(frame_start_ns, last_input_ms,
+                ui.appearance.frame_rate_mode, window, done);
         }
     }
 

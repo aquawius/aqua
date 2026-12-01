@@ -102,16 +102,6 @@ void draw_metric_grid(const UiState& s, const MetricId* ids, int count, int pair
 // 设置 → 统计页（实时指标全表 + 音频格式 + 会话 / 网络 / 传输 / 心跳 / 抖动缓冲）。
 void draw_stats_tab(const UiState& s);
 
-// 等宽字号（指标数值 / 遥测面板数字）：UI 基准字号 × 0.875。
-// PushFont 收的是"未缩放"基准值，FontScaleDpi 会再统一乘，所以这里不掺 DPI。
-float mono_size(const UiState& s);
-
-// 等宽数值和同行普通标签**共用基线**要往下挪的像素。
-// ImGui 的文本是顶对齐的：两种字体 ascent 不同（实测 16px 雅黑标签旁边的 14px
-// Consolas 数值会浮高 4px），直接顶对齐看着就是"数字比标签高一点"。这里按两者
-// 的 baked ascent 之差给补偿值，字号改了就跟着变。
-float mono_baseline_dy(const UiState& s);
-
 // 水位健康色（<12% 红 / <25% 黄 / 其余正常前景色）：指标数字与遥测曲线共用，
 // 阈值与曲线上的"欠载警戒线"一致——看数字和看形状能直接对上。
 ImVec4 water_color(double level);

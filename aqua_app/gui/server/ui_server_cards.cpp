@@ -178,51 +178,8 @@ const char* audio_error_text(aqua::audio::AudioError error)
 }
 
 
-bool begin_stat_table(const char* id, float label_width = 96.0f)
-{
-    if (!ImGui::BeginTable(id, 2,
-            ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchSame)) {
-        return false;
-    }
-    ImGui::TableSetupColumn("key", ImGuiTableColumnFlags_WidthFixed, label_width);
-    ImGui::TableSetupColumn("value", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-    return true;
-}
-
-// 语义色是**按主题现算的值**（semantic_warn() 返回 ImVec4，不是引用），
-// 而 stat_row 要的是一个指针。这里缓存到函数局部 static 再取址：调用点与使用点
-// 之间没有任何其他地方改主题，安全且不用在每个调用点写一行局部变量。
-const ImVec4* tone_warn()
-{
-    static ImVec4 color;
-    color = semantic_warn();
-    return &color;
-}
-
-const ImVec4* tone_error()
-{
-    static ImVec4 color;
-    color = semantic_error();
-    return &color;
-}
-
-void stat_row(const ServerUiState& s, const char* key, const std::string& value,
-    const ImVec4* color = nullptr)
-{
-    ImGui::TableNextRow();
-    ImGui::TableNextColumn();
-    ImGui::TextUnformatted(key);
-    ImGui::TableNextColumn();
-    const float mono_px = mono_size_for(s.appearance.font_size);
-    ImGui::SetCursorPosY(ImGui::GetCursorPosY() + mono_baseline_dy_for(s.font_mono, mono_px));
-    ImGui::PushFont(s.font_mono, mono_px);
-    if (color != nullptr) {
-        ImGui::TextColored(*color, "%s", value.c_str());
-    } else {
-        ImGui::TextUnformatted(value.c_str());
-    }
-    ImGui::PopFont();
-}
+// stat_row / begin_stat_table / tone_warn / tone_error 在 common/ui_format.h +
+// common/app_style.h（与 client 统计页共用同一份表格基建）。
 
 std::string device_label(const ServerUiState& s, const std::string& id)
 {
@@ -242,8 +199,8 @@ void draw_format_line(const ServerUiState& s, const std::string& value)
     ImGui::TextDisabled("会话格式");
     const float avail = std::max(48.0f, ImGui::GetWindowContentRegionMax().x - kValueX);
 
-    const float mono_px = mono_size_for(s.appearance.font_size);
-    const float dy = mono_baseline_dy_for(s.font_mono, mono_px);
+    const float mono_px = mono_size(s);
+    const float dy = mono_baseline_dy(s);
 
     ImGui::SameLine(kValueX);
     ImGui::SetCursorPosY(ImGui::GetCursorPosY() + dy);
@@ -279,8 +236,8 @@ void draw_format_line(const ServerUiState& s, const std::string& value)
 void stat_line(const ServerUiState& s, const char* label, const std::string& value,
     const ImVec4* color = nullptr, const char* tip = nullptr)
 {
-    const float mono_px = mono_size_for(s.appearance.font_size);
-    const float dy = mono_baseline_dy_for(s.font_mono, mono_px);
+    const float mono_px = mono_size(s);
+    const float dy = mono_baseline_dy(s);
 
     ImGui::TextDisabled("%s", label);
     if (tip != nullptr && ImGui::IsItemHovered()) {
