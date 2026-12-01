@@ -730,7 +730,10 @@ namespace {
         manager.stop();
     }
 
-    TEST(CaptureManagerTickTest, DefaultFollowSharesRetryBudget)
+    // 默认跟随走**独立额度**（对称 PlaybackManager）：用户连拨系统默认输出设备
+    // 不是设备丢失，不能把采集侧 10s/3 的错误预算烧光——否则之后任意一次真实
+    // 的采集设备错误都会直接 Fatal，整条会话掉线。
+    TEST(CaptureManagerTickTest, DefaultFollowHasItsOwnBudget)
     {
         auto devices = make_loopback_devices();
         auto* devices_ptr = devices.get();
@@ -741,21 +744,44 @@ namespace {
                                [](const AudioBlock&) noexcept { })
                 .has_value());
 
-        // 错误驱动消耗全部 3 次预算。
+        // 先烧满错误预算（3 次），它们与跟随额度互不影响。
         for (int i = 0; i < 3; ++i) {
             ASSERT_TRUE(manager.restart_on_error().has_value());
         }
 
-        // 默认变化驱动的 follow 与错误驱动共享预算：窗口内第 4 次被限速拒绝
-        // （未执行事务，tick 返回 false）。
-        //
-        // **但拒绝不再是 Fatal**：跟随失败时当前设备上的流仍然是好的，把它判成
-        // 终态会让"插拔一次耳机、新默认打不开"直接停掉一条健康会话（实测事故）。
-        // 现在的语义是"这次不跟了、会话继续"，窗口同时重置以便之后能再跟。
+        // 跟随仍能执行 3 次：独立额度从 0 开始。两个设备来回切（mock 只有 d1/d2）。
+        for (int i = 0; i < 3; ++i) {
+            const char* id = (i % 2 == 0) ? "d2" : "d1";
+            devices_ptr->set_default(AudioDeviceDirection::OUTPUT, AudioDeviceId(id));
+            EXPECT_TRUE(manager.tick()) << "follow #" << (i + 1) << " must not be throttled";
+            EXPECT_EQ(manager.state(), CaptureSwitchState::Running);
+            EXPECT_EQ(manager.active_device()->value(), id);
+        }
+
+        // 第 4 次跟随被本窗口限速：不执行事务、不落 Fatal、不动错误预算。
         devices_ptr->set_default(AudioDeviceDirection::OUTPUT, AudioDeviceId("d2"));
         EXPECT_FALSE(manager.tick());
         EXPECT_EQ(manager.state(), CaptureSwitchState::Running)
-            << "跟随被限速不得升级为终态：音频还在当前设备上正常跑";
+            << "跟随限速不得升级为终态：音频还在当前设备上正常跑";
+        manager.stop();
+    }
+
+    // 反向：错误预算耗尽必须是 Fatal（策略：采集无法提供所请求的声源），
+    // 且此时跟随额度仍然可用——两条路互不代偿。
+    TEST(CaptureManagerTickTest, ErrorBudgetExhaustionIsStillFatal)
+    {
+        auto devices = make_loopback_devices();
+        auto mock = std::make_unique<MockAudioCapture>();
+        CaptureManager manager(std::move(mock), devices.get());
+
+        ASSERT_TRUE(manager.start(make_capture_config(),
+                               [](const AudioBlock&) noexcept { })
+                .has_value());
+        for (int i = 0; i < 3; ++i) {
+            ASSERT_TRUE(manager.restart_on_error().has_value());
+        }
+        EXPECT_FALSE(manager.restart_on_error().has_value());
+        EXPECT_EQ(manager.state(), CaptureSwitchState::Fatal);
         manager.stop();
     }
 

@@ -442,7 +442,8 @@ u64 生产路径不同：
 | 路由未稳定窗口 | 400 ms | `config/playback_config.h` `PLAYBACK_ROUTE_SETTLE_WINDOW` |
 | settle 重试间隔 / 窗口 / 次数 | 200ms / 5s / 8 | `config/playback_config.h` `PLAYBACK_SETTLE_RETRY_INTERVAL` / `PLAYBACK_SETTLE_WINDOW` / `PLAYBACK_MAX_SETTLE_RESTARTS` |
 | 回滚重试 | 4 次，退避 200ms × n，由 500ms tick 驱动 | `config/playback_config.h` `PLAYBACK_SWITCH_RETRY_*`；`playback_manager.cpp` `drive_pending_rollback()` |
-| capture 自动 restart | 10s 窗口 3 次，耗尽 Fatal | `config/capture_config.h` `CAPTURE_RETRY_WINDOW` / `CAPTURE_MAX_AUTO_RESTARTS` |
+| capture 错误 restart | 10s 窗口 3 次，耗尽 Fatal | `config/capture_config.h` `CAPTURE_RETRY_WINDOW` / `CAPTURE_MAX_ERROR_RESTARTS` |
+| capture 默认跟随预算 | 10s 窗口 3 次，耗尽只暂停跟随、不 Fatal | `config/capture_config.h` `CAPTURE_FOLLOW_WINDOW` / `CAPTURE_MAX_FOLLOWS` |
 | 设备事件合并 | 1s | `config/runtime_config.h` `DEVICE_EVENT_MERGE_WINDOW` |
 | 源时钟漂移合理性门 | 500ppm | `playout_config.h` `SOURCE_CLOCK_DRIFT_SANITY_PPM` |
 | resync 静止超时 | 2s | `config/runtime_config.h` `RESYNC_QUIESCE_TIMEOUT` |

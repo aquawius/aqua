@@ -151,7 +151,7 @@ CLI 退出码契约已统一（server 终态失败返回 1），见 §8。
 | 重组器丢弃/淘汰/在途计数不可观测 | 计数器改 relaxed 原子，`event=udp.fragment_stats` 在 client teardown 打一行 | 不改诊断字段语义（扁平数组已删除） |
 | `event=cli.playback_options` 来源恒 default | parser 显式置位 `prov.capacity` / `prov.startup_target` | 显式传参打印 `cli` |
 | 切换链末同步重试阻塞 ioc 最长 2s | 改为 500ms tick 驱动 `drive_pending_rollback()` | 事务期间 state=Switching；UDP/心跳不被阻塞；代价只剩恢复延迟 |
-| 跟随与错误恢复共享 10s/3 预算 | 拆成独立 `kFollowWindow/kMaxFollows` 与 `kRetryWindow/kMaxErrorRestarts` | 跟随耗尽只暂停跟随、不 Fatal；显式选择只重置 error/settle |
+| 跟随与错误恢复共享 10s/3 预算 | 拆成独立 `kFollowWindow/kMaxFollows` 与 `kRetryWindow/kMaxErrorRestarts`，两端一致（capture 侧由 `CAPTURE_FOLLOW_*` 提供） | 跟随耗尽只暂停跟随、不 Fatal，且不占用错误预算；显式选择只重置 error/settle |
 | 空/非法 UDP 通告静默回退 | 改为硬失败 + best-effort Disconnect | 只有通配 sentinel 保留“复用控制面地址”的回退 |
 | `UdpClient::open` 的 IPv4 死分支 | 删除兜底 open，视为调用序错误 | `set_remote()` 按远端族开 socket；`::ffff:` 在 transport 层拒绝 |
 | `connected_scratch_` 单调用方假设 | 扇出集合改为不可变快照 | 读侧只拷 shared_ptr；发送 worker 不再取 session 表锁 |

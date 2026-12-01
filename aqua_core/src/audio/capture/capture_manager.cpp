@@ -236,9 +236,12 @@ std::expected<void, AudioError> CaptureManager::start(
     // 路由策略由请求推导：pin -> User（sticky = CLI 配置值）；跟随系统 -> None。
     // server 无 UI，不存在 Application（"保持当前实际设备"）归属。
     set_policy(RoutePolicy::from_route(config.route, kLossAction));
-    // sticky 用户意图与重试预算随新会话重置。
-    auto_restarts_in_window_ = 0;
+    // sticky 用户意图与两套预算随新会话重置（错误 + 跟随）。
+    error_restarts_in_window_ = 0;
     window_start_ = std::chrono::steady_clock::now();
+    follow_restarts_in_window_ = 0;
+    follow_window_start_ = window_start_;
+    follow_suppressed_logged_ = false;
     last_switch_result_.store(SwitchResult { }, std::memory_order_release);
     state_.store(CaptureSwitchState::Running, std::memory_order_release);
     log_info_fmt("event=capture.manager_started route={} on_loss={} device=\"{}\" channels={} sample_rate_hz={} encoding={}",
@@ -263,13 +266,38 @@ bool CaptureManager::consume_restart_budget() noexcept
 {
     const auto now = std::chrono::steady_clock::now();
     if (now - window_start_ >= kRetryWindow) {
-        auto_restarts_in_window_ = 0;
+        error_restarts_in_window_ = 0;
         window_start_ = now;
     }
-    if (auto_restarts_in_window_ >= kMaxAutoRestarts) {
+    if (error_restarts_in_window_ >= kMaxErrorRestarts) {
         return false;
     }
-    ++auto_restarts_in_window_;
+    ++error_restarts_in_window_;
+    return true;
+}
+
+bool CaptureManager::consume_follow_budget(
+    std::chrono::steady_clock::time_point now) noexcept
+{
+    // 对称 PlaybackManager::consume_follow_budget：跟随是用户操作，不是设备丢失，
+    // 所以独立计额；耗尽只"本窗口内不再跟随"，绝不 Fatal。
+    if (now - follow_window_start_ >= kFollowWindow) {
+        follow_window_start_ = now;
+        follow_restarts_in_window_ = 0;
+        follow_suppressed_logged_ = false;
+    }
+    if (follow_restarts_in_window_ >= kMaxFollows) {
+        // 只 warn 一次：这一行是"流还在跑、但已经跟不上系统默认"的唯一证据。
+        if (!follow_suppressed_logged_) {
+            follow_suppressed_logged_ = true;
+            log_warn_fmt("event=capture.follow_suppressed max_follows={} window_s={} device=\"{}\"",
+                kMaxFollows,
+                std::chrono::duration_cast<std::chrono::seconds>(kFollowWindow).count(),
+                aqua::log_quote(active_device_ ? active_device_->value() : std::string("unknown")));
+        }
+        return false;
+    }
+    ++follow_restarts_in_window_;
     return true;
 }
 
@@ -419,7 +447,7 @@ std::expected<SwitchResult, AudioError> CaptureManager::restart_on_error() noexc
     log_info_fmt("event=capture.error_restart route={} on_loss={} derived_target=\"{}\" retry={} max_retries={}",
         policy.label(), route_loss_action_name(policy.on_loss),
         aqua::log_quote(target ? target->value() : std::string("system_default")),
-        auto_restarts_in_window_, kMaxAutoRestarts);
+        error_restarts_in_window_, kMaxErrorRestarts);
 
     // 不改变路由策略：跟随系统的 fallback 是临时降级，用户意图不动。
     return switch_to(std::move(target));
@@ -478,25 +506,15 @@ bool CaptureManager::tick() noexcept
     }
     log_info_fmt("event=capture.default_changed from=\"{}\" to=\"{}\" action=follow",
         aqua::log_quote(active_device_->value()), aqua::log_quote(current->id.value()));
-    // 默认变化驱动的自动 restart（§6 路径 2）：与错误驱动共享重试
-    // 预算（§5），目标 nullopt = 跟随新默认；不改变路由策略。
-    if (!consume_restart_budget()) {
-        // 跟随**不是**音频故障：当前设备上的流仍然是好的（错误驱动重启那条路
-        // 才该在有声时也判 Fatal）。旧实现在这里置 Fatal，于是"插拔一次耳机、
-        // 新默认设备打不开"就会把一条健康会话整个停掉——日志里表现为
-        // "retry budget exhausted on default-device follow" 之后 server 退出。
-        //
-        // 新语义：跟随限速触发 = **这次不跟了**，会话继续跑在当前设备上；
-        // 预算保持已耗尽状态，等本窗口自然过期（consume_restart_budget 在
-        // 下一个 10s 窗口清零）后再给 3 次机会。
-        //
-        // 不要在这里重置窗口：window_start_ = now + 计数清零会让下一拍 tick
-        // 立刻又拿到 3 次额度，于是“默认设备打不开 + 回滚到旧设备成功”的
-        // 组合会变成每 500ms 一次 stop/start 的自持循环（旧的限速根本不生效，
-        // 只是把 10s/3 摊成了 2s/3）。
+    // 默认变化驱动的自动 restart（§6 路径 2）：走**独立的跟随额度**，目标 nullopt = 跟随新默认；不改变路由策略。
+    // 与错误预算分开的理由和 playback 完全一致：用户连拨三次系统默认输出设备，不该把采集侧 10s/3 的
+    // 错误预算烧光——那样之后任意一次真实的采集设备错误都会直接 Fatal，整条会话掉线。
+    if (!consume_follow_budget(std::chrono::steady_clock::now())) {
+        // 跟随限速：**这次不跟了**，会话继续跑在当前设备上；
+        // 额度在本窗口内保持耗尽，窗口滚过后自动恢复。
+        // 这里是唯一的"跟随失败"出口：不落 Fatal、不动错误预算。
         last_switch_result_.store(
             SwitchResult { SwitchOutcome::RolledBack, AudioError::BackendFailed }, std::memory_order_release);
-        log_warn("event=capture.follow_rate_limited action=stay");
         return false;
     }
     (void)switch_to(std::nullopt);

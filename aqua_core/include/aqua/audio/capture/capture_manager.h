@@ -260,6 +260,9 @@ private:
     // 窗口内有余量则消费并返回 true；超限返回 false（调用方按链耗尽
     // 处理，进入 Fatal）。
     [[nodiscard]] bool consume_restart_budget() noexcept;
+    // 默认设备跟随额度（独立于上面的错误预算）：
+    // 对称 PlaybackManager。耗尽只限速跟随，不落 Fatal、不消耗错误预算。
+    [[nodiscard]] bool consume_follow_budget(std::chrono::steady_clock::time_point now) noexcept;
 
     // 写入路由策略并同步跨线程诊断投影（唯一写者）。
     void set_policy(RoutePolicy policy) noexcept;
@@ -311,12 +314,25 @@ private:
     std::atomic<SwitchResult> last_switch_result_ { };
 
     // 重试窗口（仅控制线程访问，与生命周期方法同线程串行）：
-    // 所有自动 restart 在窗口内最多 kMaxAutoRestarts 次（§5）。
+    // 错误驱动 restart 在窗口内最多 kMaxErrorRestarts 次（§5），
+    // 耗尽即 Fatal。默认设备跟随不在此列——
+    // 它有下面那套独立额度（对称 PlaybackManager）。
     static constexpr auto kRetryWindow = config::CAPTURE_RETRY_WINDOW;
-    static constexpr unsigned kMaxAutoRestarts = config::CAPTURE_MAX_AUTO_RESTARTS;
+    static constexpr unsigned kMaxErrorRestarts = config::CAPTURE_MAX_ERROR_RESTARTS;
     std::chrono::steady_clock::time_point window_start_
         = std::chrono::steady_clock::now();
-    unsigned auto_restarts_in_window_ = 0;
+    unsigned error_restarts_in_window_ = 0;
+
+    // ---- 默认设备跟随额度（与错误预算完全独立）----
+    // 默认设备变化是用户操作，不是设备丢失；耗尽只"本窗口内不再跟随"，
+    // 流仍然跑在当前设备上。旧实现与错误预算共用一个计数器，
+    // 用户连拨三次默认设备就把采集预算烧光。
+    static constexpr auto kFollowWindow = config::CAPTURE_FOLLOW_WINDOW;
+    static constexpr unsigned kMaxFollows = config::CAPTURE_MAX_FOLLOWS;
+    std::chrono::steady_clock::time_point follow_window_start_
+        = std::chrono::steady_clock::now();
+    unsigned follow_restarts_in_window_ = 0;
+    bool follow_suppressed_logged_ = false;
 };
 
 } // namespace aqua::audio

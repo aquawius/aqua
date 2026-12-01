@@ -397,7 +397,7 @@ stall cap、起步 target 与事件触发评估的调参顺序和 profile 梯度
 
 - `Fatal` 是 manager 的终态，不是 runtime 的常驻状态；`Running + pb.pstate=fatal` 是短暂
   共存（≤500ms），不是“还能继续跑”。
-- 预算：采集自动 restart 10s/3；播放设备丢失 10s/3；播放默认跟随 10s/3（耗尽只暂停跟随，
+- 预算：采集错误 restart 10s/3；采集默认跟随独立 10s/3（耗尽只暂停跟随）；播放设备丢失 10s/3；播放默认跟随 10s/3（耗尽只暂停跟随，
   绝不 Fatal）；播放 route-settle 5s/8（200ms 节流，耗尽先降级，借用设备丢失预算封顶）；
   链末回滚 4 次、200ms×n、tick pacing。
 - 用户显式选择设备会重置设备丢失/`settle` 两套预算；跟随额度独立。
