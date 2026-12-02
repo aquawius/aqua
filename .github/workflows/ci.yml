@@ -94,37 +94,56 @@ jobs:
         shell: pwsh
         run: ctest --preset windows-x64-release
 
-      # 运行时 artifact（默认保留 7 天），不是 GitHub Release 附件。
-      # 两种配置分开上传，避免同名文件互相覆盖。
-      # PDB 必须逐个点名：测试 exe 的 PDB 也落在 bin/Debug，用 *.pdb 会多传近 2 GB。
+      # Artifact 口径：只放「四个产品 exe + 其运行时 DLL +（Debug）产品 PDB」，
+      # 7 天保留，供人工试跑 / 崩溃符号化。不放测试 exe（ctest 已在本 job 验证）、
+      # gtest*.dll、aqua.dll/.pdb/.lib（宿主 C API，仅 Android/JNI 与 aqua_capi_test）。
+      # 与 release.yml 的 Package 步骤同口径。两种配置分开上传，避免同名覆盖。
+      - name: Stage debug product runtime
+        shell: pwsh
+        run: |
+          $bin = 'cmake_build/windows-x64-debug/bin/Debug'
+          $out = 'ci-artifacts/windows-x64-debug'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          foreach ($n in 'aqua_client_cli.exe', 'aqua_server_cli.exe', 'aqua_client_gui.exe', 'aqua_server_gui.exe') {
+            $src = Join-Path $bin $n
+            if (-not (Test-Path $src -PathType Leaf)) { throw "Missing build output: $src" }
+            Copy-Item $src $out
+            # 产品 PDB 逐个点名：测试 exe 的 PDB 也落在同目录，通配会多传近 2 GB。
+            Copy-Item (Join-Path $bin ([IO.Path]::ChangeExtension($n, '.pdb'))) $out
+          }
+          Get-ChildItem $bin -Filter *.dll |
+            Where-Object { $_.Name -notlike 'gtest*' -and $_.Name -ne 'aqua.dll' } |
+            Copy-Item -Destination $out
+
       - name: Upload debug binaries
         uses: actions/upload-artifact@v7.0.2
         with:
           name: aqua-windows-x64-debug-${{ github.sha }}
-          path: |
-            cmake_build/windows-x64-debug/bin/Debug/aqua_client_cli.exe
-            cmake_build/windows-x64-debug/bin/Debug/aqua_server_cli.exe
-            cmake_build/windows-x64-debug/bin/Debug/aqua_client_gui.exe
-            cmake_build/windows-x64-debug/bin/Debug/aqua_server_gui.exe
-            cmake_build/windows-x64-debug/bin/Debug/*.dll
-            cmake_build/windows-x64-debug/bin/Debug/aqua.pdb
-            cmake_build/windows-x64-debug/bin/Debug/aqua_client_cli.pdb
-            cmake_build/windows-x64-debug/bin/Debug/aqua_server_cli.pdb
-            cmake_build/windows-x64-debug/bin/Debug/aqua_client_gui.pdb
-            cmake_build/windows-x64-debug/bin/Debug/aqua_server_gui.pdb
+          path: ci-artifacts/windows-x64-debug/
           if-no-files-found: error
           retention-days: 7
+
+      - name: Stage release product runtime
+        shell: pwsh
+        run: |
+          $bin = 'cmake_build/windows-x64-release/bin/Release'
+          $out = 'ci-artifacts/windows-x64-release'
+          New-Item -ItemType Directory -Force -Path $out | Out-Null
+          foreach ($n in 'aqua_client_cli.exe', 'aqua_server_cli.exe', 'aqua_client_gui.exe', 'aqua_server_gui.exe') {
+            $src = Join-Path $bin $n
+            if (-not (Test-Path $src -PathType Leaf)) { throw "Missing build output: $src" }
+            Copy-Item $src $out
+          }
+          # Release 配置 MSVC 不产 PDB，故不带。
+          Get-ChildItem $bin -Filter *.dll |
+            Where-Object { $_.Name -notlike 'gtest*' -and $_.Name -ne 'aqua.dll' } |
+            Copy-Item -Destination $out
 
       - name: Upload release binaries
         uses: actions/upload-artifact@v7.0.2
         with:
           name: aqua-windows-x64-release-${{ github.sha }}
-          path: |
-            cmake_build/windows-x64-release/bin/Release/aqua_client_cli.exe
-            cmake_build/windows-x64-release/bin/Release/aqua_server_cli.exe
-            cmake_build/windows-x64-release/bin/Release/aqua_client_gui.exe
-            cmake_build/windows-x64-release/bin/Release/aqua_server_gui.exe
-            cmake_build/windows-x64-release/bin/Release/*.dll
+          path: ci-artifacts/windows-x64-release/
           if-no-files-found: error
           retention-days: 7
 

@@ -128,20 +128,14 @@ jobs:
           $dist = "release-assets/aqua-$version-windows-x64"
           New-Item -ItemType Directory -Force -Path $dist | Out-Null
 
-          $required = @(
-            'aqua_server_cli.exe',
-            'aqua_client_cli.exe',
-            'aqua_client_gui.exe',
-            'aqua_server_gui.exe'
-          )
-          foreach ($name in $required) {
-            $src = Join-Path $bin $name
-            if (-not (Test-Path $src)) { throw "Missing build output: $src" }
+          # 产品运行时集合与 ci.yml 的 Stage 步骤同口径：四个 exe + 运行时 DLL，
+          # 排除 gtest* 与宿主 C API 的 aqua.dll（四个 exe 均不链接它）。
+          # Release 配置 MSVC 不产 PDB。
+          foreach ($n in 'aqua_client_cli.exe', 'aqua_server_cli.exe', 'aqua_client_gui.exe', 'aqua_server_gui.exe') {
+            $src = Join-Path $bin $n
+            if (-not (Test-Path $src -PathType Leaf)) { throw "Missing build output: $src" }
             Copy-Item $src $dist
           }
-
-          # vcpkg 的 app-local 部署把运行时 DLL 放在 exe 旁边；gtest 与 host C API
-          # 测试产物不需要分发（四个 exe 均不链接 aqua.dll）。
           Get-ChildItem $bin -Filter *.dll |
             Where-Object { $_.Name -notlike 'gtest*' -and $_.Name -ne 'aqua.dll' } |
             Copy-Item -Destination $dist
