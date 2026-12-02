@@ -89,6 +89,8 @@ enum class UiStringId {
     TelemetryEmptyReconnecting,
     TelemetryEmptyDisconnecting,
     TelemetryEmptyFailed,
+    TelemetryE2e,
+    TelemetryRange,
     FatalCreateWindow,
     FatalCreateRenderer,
     FatalImGuiContext,

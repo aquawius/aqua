@@ -155,13 +155,13 @@ std::string_view ui_text(UiStringId id) noexcept
     case UiStringId::ClientLogEmptyHint:
         return "（暂无日志：连接服务端后这里会实时输出 core 的日志）";
     case UiStringId::TelemetryBufferTitle:
-        return "缓冲";
+        return "延迟走势";
     case UiStringId::TelemetryBufferLegend:
-        return "警戒 12 %";
+        return "领先 · 目标";
     case UiStringId::TelemetryNow:
         return "现在";
     case UiStringId::TelemetryLinkTitle:
-        return "链路";
+        return "状态";
     case UiStringId::TelemetryFormatTitle:
         return "音频格式";
     case UiStringId::TelemetryFormatTooltip:
@@ -181,6 +181,10 @@ std::string_view ui_text(UiStringId id) noexcept
         return "正在断开…";
     case UiStringId::TelemetryEmptyFailed:
         return "连接失败，原因见底部状态栏";
+    case UiStringId::TelemetryE2e:
+        return "端到端";
+    case UiStringId::TelemetryRange:
+        return "区间";
     case UiStringId::FatalCreateWindow:
         return "无法创建窗口：{}";
     case UiStringId::FatalCreateRenderer:
