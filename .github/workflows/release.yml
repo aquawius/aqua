@@ -173,6 +173,9 @@ jobs:
   android:
     name: Android arm64 package
     runs-on: windows-2025-vs2026
+    # 签名材料支持两种来源：仓库级 Secrets，或本 Environment("Aqua") 级 Secrets。
+    # 必须是 Secrets，不能是 Variables：Variables 不打码，会明文出现在构建日志里。
+    environment: Aqua
     outputs:
       version: ${{ steps.version.outputs.version }}
 
@@ -284,6 +287,8 @@ jobs:
       #   ANDROID_KEY_PASSWORD      -> keyPassword
       #   ANDROID_CERT_SHA256       -> 正式签名证书 SHA-256（64 位 hex，不带冒号）
       # 正式 Release 不允许 debug 回退；本地 assembleRelease 才允许缺失签名材料时 debug 签名。
+      # 这 5 个值必须配置为 Actions Secrets（仓库级，或 Environment "Aqua" 级）。
+      # 不要用 Actions Variables：Variables 不会被日志打码，密码会明文泄漏在构建流里。
       - name: Configure Android signing
         id: signing
         shell: pwsh
@@ -294,10 +299,10 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           ANDROID_CERT_SHA256: ${{ secrets.ANDROID_CERT_SHA256 }}
         run: |
-          foreach ($name in @('ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD', 'ANDROID_CERT_SHA256')) {
-            if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) {
-              throw "Formal Android releases require secret $name; debug-signed fallback is not published."
-            }
+          $required = @('ANDROID_KEYSTORE_BASE64', 'ANDROID_KEYSTORE_PASSWORD', 'ANDROID_KEY_ALIAS', 'ANDROID_KEY_PASSWORD', 'ANDROID_CERT_SHA256')
+          $missing = @($required | Where-Object { [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($_)) })
+          if ($missing.Count -gt 0) {
+            throw ("Formal Android releases require Secrets (missing: " + ($missing -join ', ') + "). Configure them as Actions Secrets (repository scope or environment 'Aqua'); never as Actions Variables - variables are printed unmasked in logs. Debug-signed fallback is not published.")
           }
           if ($env:ANDROID_CERT_SHA256 -cnotmatch '\A[0-9A-Fa-f]{64}\z') {
             throw 'ANDROID_CERT_SHA256 must be exactly 64 hexadecimal characters (no colons or whitespace).'
