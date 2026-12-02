@@ -397,7 +397,7 @@ jobs:
           $certOutput | Write-Host
           $digests = [regex]::Matches(
             ($certOutput -join "`n"),
-            '(?m)^Signer #1 certificate SHA-256 digest:\s*([0-9A-Fa-f:]+)\s*$'
+            'certificate SHA-256 digest:\s*([0-9A-Fa-f:]+)'   # 旧 apksigner: "Signer #1 certificate SHA-256 digest:"; build-tools 35+: "V2 Signer: certificate SHA-256 digest:"
           )
           if ($digests.Count -eq 0) {
             throw 'apksigner did not report a signer certificate SHA-256 digest.'
