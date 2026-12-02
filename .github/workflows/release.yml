@@ -488,7 +488,6 @@ jobs:
           subject-path: |
             release-assets/*.zip
             release-assets/*.apk
-            release-assets/SHA256SUMS-*
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3.0.4
@@ -496,5 +495,7 @@ jobs:
           tag_name: ${{ env.RELEASE_TAG }}
           name: Aqua ${{ needs.windows.outputs.version }}
           generate_release_notes: true
-          files: release-assets/*
+          files: |
+            release-assets/*.zip
+            release-assets/*.apk
           fail_on_unmatched_files: true
