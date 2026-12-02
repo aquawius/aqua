@@ -95,6 +95,10 @@ if (AQUA_BUILD_GUI)
             Threads::Threads
     )
     # UTF-8/UTF-16 转换已进 include/aqua/util/utf8_utf16.h，不再需要 core 的 src/。
+    # ACP 测试文本与 aqua_core 的 logger 测试共用 tests/support/acp_test_text.h。
+    target_include_directories(aqua_gui_log_encoding_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../aqua_core/tests
+    )
 
     if (MSVC)
         target_compile_definitions(aqua_gui_log_encoding_tests PRIVATE _CRT_SECURE_NO_WARNINGS)

@@ -51,6 +51,31 @@ else ()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif ()
 
+# ---- 工具链前置：std::jthread / std::stop_token ----
+# 全仓库的并发原语（jthread 线程 + stop_token 协作取消），无回退实现，缺失时
+# 编译期是几百行 "no type named 'jthread'" 迷雾。这里在 configure 期钉死结论：
+# MSVC 19.28+ / libstdc++ 10+ 原生提供；libc++ 自 LLVM 20（Android NDK r29+）
+# 转正，LLVM 18（NDK r27）里仅 -fexperimental-library 可见，不符合本项目工具链
+# 基线（CI 与开发机均钉 NDK 30.0.16248370）。
+include(CheckCXXSourceCompiles)
+check_cxx_source_compiles([=[
+#include <stop_token>
+#include <thread>
+int main()
+{
+    std::jthread worker([](std::stop_token) { });
+    worker.request_stop();
+    return 0;
+}
+]=] AQUA_HAVE_STD_JTHREAD)
+if (NOT AQUA_HAVE_STD_JTHREAD)
+    message(FATAL_ERROR
+        "std::jthread/std::stop_token 在当前工具链不可用。本项目要求其原生提供："
+        "MSVC 19.28+ / libstdc++ 10+ / libc++ 需 LLVM 20+（Android NDK r29+）。"
+        "更旧的 libc++（如 NDK r27 / LLVM 18）只在 -fexperimental-library 下暴露"
+        "这些类型，与本项目工具链基线不符。")
+endif ()
+
 ###################################### 编译开关 ########################################
 # 核心库：分别编译服务端 / 客户端核心（均依赖公共 aqua_core_base）
 option(AQUA_BUILD_SERVER_CORE "Build the aqua server core library" ON)

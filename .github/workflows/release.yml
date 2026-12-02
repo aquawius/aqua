@@ -189,6 +189,25 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
+      # jthread / std::stop_token 需要 libc++ LLVM 20+（NDK r29+）；镜像的
+      # ANDROID_NDK_HOME 默认指向 NDK 27.x（LLVM 18，仅 -fexperimental-library
+      # 才暴露这些类型），直接编译报 "no type named 'jthread'"。
+      # ANDROID_NDK_LATEST_HOME 是镜像对「最新预装 NDK」的标准指路（随镜像升级
+      # 自动跟随），写进 GITHUB_ENV 后续步骤（build_android.ps1 / CMake preset /
+      # Gradle）统一取它。能力兜底在 configure 期的 std::jthread 探测。
+      - name: Select NDK (latest, std::jthread requires r29+)
+        shell: pwsh
+        run: |
+          $ndk = $env:ANDROID_NDK_LATEST_HOME
+          if ([string]::IsNullOrWhiteSpace($ndk)) {
+            throw 'ANDROID_NDK_LATEST_HOME is not set on this runner.'
+          }
+          if (-not (Test-Path (Join-Path $ndk 'build/cmake/android.toolchain.cmake'))) {
+            throw "ANDROID_NDK_LATEST_HOME does not point at an NDK: $ndk"
+          }
+          "ANDROID_NDK_HOME=$ndk" >> $env:GITHUB_ENV
+          Write-Host "Using NDK: $ndk"
+
       - name: Verify release tag commit
         shell: pwsh
         run: |

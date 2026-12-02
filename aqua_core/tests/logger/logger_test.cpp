@@ -13,6 +13,8 @@
 #include "aqua/logger/logger.h"
 
 #ifdef _WIN32
+#include "support/acp_test_text.h"
+
 #include <cwchar>
 #include <winsock2.h>
 #endif
@@ -238,21 +240,16 @@ TEST(LogTest, ExceptionMessageEscapesUndecodableBytes)
 #ifdef _WIN32
 TEST(LogTest, ExceptionMessageConvertsWindowsAcpWhenNeeded)
 {
-    constexpr wchar_t kText[] = L"提供了一个无效的参数";
-    const int required = ::WideCharToMultiByte(CP_ACP, 0, kText, -1, nullptr, 0, nullptr, nullptr);
-    if (required <= 1) {
-        GTEST_SKIP() << "current Windows ANSI code page cannot represent the test text";
+    // 文本选择见 support/acp_test_text.h：中文 ACP 跑真实场景，其他 ACP 退拉丁文，
+    // 两段都表示不了才 skip——任何机器上都测的是「ACP 字节 → UTF-8」转换本身。
+    const auto text = aqua::test::make_acp_test_text();
+    if (!text) {
+        GTEST_SKIP() << "current Windows ANSI code page cannot represent any test text";
     }
-    std::string narrow(static_cast<std::size_t>(required - 1), '\0');
-    // 用显式长度转换（不含结尾空字符），否则 cchWideChar=-1 需要 required 字节，
-    // 而这里缓冲只有 required-1 字节，会返回 0。
-    ASSERT_GT(::WideCharToMultiByte(CP_ACP, 0, kText,
-                  static_cast<int>(::wcslen(kText)), narrow.data(), required - 1, nullptr, nullptr),
-        0);
-    const std::runtime_error error(narrow);
+    const std::runtime_error error(text->acp_bytes);
     const auto message = aqua::format_exception_message(error);
     EXPECT_TRUE(is_valid_utf8(message));
-    EXPECT_EQ(message, "提供了一个无效的参数")
+    EXPECT_EQ(message, text->expected_utf8)
         << "ACP input must become UTF-8, not merely pass a validity check";
 }
 #endif

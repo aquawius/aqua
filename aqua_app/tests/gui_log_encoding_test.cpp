@@ -31,6 +31,8 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include "support/acp_test_text.h"
 #endif
 
 namespace {
@@ -244,20 +246,16 @@ TEST(GuiJniEncodingTest, InvalidUtf8IsReplacedOnlyAtTheJavaStringBoundary)
 #ifdef _WIN32
 TEST_F(GuiLogEncodingTest, WindowsAcpExceptionIsNormalizedBeforeGuiAndJni)
 {
-    constexpr wchar_t text[] = L"提供了一个无效的参数";
-    const int required = ::WideCharToMultiByte(CP_ACP, 0, text, -1, nullptr, 0, nullptr, nullptr);
-    if (required <= 1) {
-        GTEST_SKIP() << "current Windows ANSI code page cannot represent the test text";
+    // 文本选择见 support/acp_test_text.h：中文 ACP 跑真实场景，其他 ACP 退拉丁文，
+    // 两段都表示不了才 skip——任何机器上都测的是「ACP 字节 → UTF-8」转换本身。
+    const auto text = aqua::test::make_acp_test_text();
+    if (!text) {
+        GTEST_SKIP() << "current Windows ANSI code page cannot represent any test text";
     }
-    std::string narrow(static_cast<std::size_t>(required), '\0');
-    ASSERT_GT(::WideCharToMultiByte(CP_ACP, 0, text, -1, narrow.data(), required,
-                  nullptr, nullptr),
-        0);
-    narrow.resize(static_cast<std::size_t>(required - 1));
-    const std::runtime_error exception(narrow);
+    const std::runtime_error exception(text->acp_bytes);
     const std::string normalized = aqua::format_exception_message(exception);
     EXPECT_TRUE(is_valid_utf8(normalized));
-    EXPECT_EQ(normalized, "提供了一个无效的参数");
+    EXPECT_EQ(normalized, text->expected_utf8);
 
     const auto logger = install_sink();
     emit_log_msg(logger, normalized);
