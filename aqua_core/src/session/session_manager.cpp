@@ -133,7 +133,8 @@ std::optional<asio::ip::udp::endpoint> SessionManager::get_endpoint(session_id_t
 }
 
 SessionManager::HeartbeatOutcome SessionManager::on_heartbeat(
-    session_id_t id, const asio::ip::udp::endpoint& endpoint, net::IpFamily family)
+    session_id_t id, const asio::ip::udp::endpoint& endpoint, net::IpFamily family,
+    const net::ReplySource& local)
 {
     // family 必须已经是确定值（由收到包的那条 socket 给出）：Unknown 意味着调用方
     // 没有观测到族，此时写入只会留下一个不确定的状态、也无法做族粘性判断。
@@ -173,6 +174,10 @@ SessionManager::HeartbeatOutcome SessionManager::on_heartbeat(
     it->second.endpoint = endpoint;
     it->second.family = family;
     it->second.state = SessionState::Connected;
+    // 回包源跟随本次 heartbeat 的收包目的地址（漫游/地址轮换时更新）。
+    if (local.valid()) {
+        it->second.reply_source = local;
+    }
     // last_seen 只在建连跃迁时刷新：续命 heartbeat 只更新 endpoint（漫游），
     // session 存活由控制面 Keepalive 刷新（见 touch_session_liveness）。
     // 两层各管一摊，UDP 续命永远续不了已死的控制面。
@@ -396,7 +401,7 @@ void SessionManager::republish_connected_locked()
         for (const auto& [id, info] : sessions_) {
             if (info.state == SessionState::Connected) {
                 next->push_back(ConnectedSession {
-                    id, info.endpoint, info.family, info.stream_id });
+                    id, info.endpoint, info.family, info.stream_id, info.reply_source });
             }
         }
         {

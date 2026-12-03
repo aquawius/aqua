@@ -179,7 +179,8 @@ std::expected<void, NetError> UdpServer::start()
                             frame->session_id(), sender.address().to_string(), data.size());
                     }
                     using aqua::session::SessionManager;
-                    switch (st->sessions->on_heartbeat(frame->session_id(), sender, family)) {
+                    switch (st->sessions->on_heartbeat(frame->session_id(), sender, family,
+                        transport->current_recv_local())) {
                     case SessionManager::HeartbeatOutcome::Rejected:
                         st->heartbeat_rejected.fetch_add(1, std::memory_order_relaxed);
                         st->heartbeat_rejected_for(family).fetch_add(1, std::memory_order_relaxed);
@@ -204,7 +205,9 @@ std::expected<void, NetError> UdpServer::start()
                         break;
                     }
                     const auto ack = NetworkFrame::heartbeat_ack(frame->session_id()).encode();
-                    transport->send_to(sender, ack);
+                    // 回包源 = 本包目的地址（PKTINFO）：「从哪来的包就从哪个地址回」。
+                    // 多 IPv6 地址主机上否则内核选源漂移，严格 SPI 会丢回程。
+                    transport->send_to(sender, ack, transport->current_recv_local());
                     st->heartbeat_ack_attempts.fetch_add(1, std::memory_order_relaxed);
                     log_trace_fmt("event=udp.heartbeat_ack_queued session=0x{:08X}", frame->session_id());
                     return;
@@ -255,7 +258,7 @@ std::optional<std::size_t> UdpServer::broadcast_to(std::uint32_t stream_id,
             if (!transport) {
                 continue;
             }
-            transport->send_to_shared(session.endpoint, datagram);
+            transport->send_to_shared(session.endpoint, datagram, session.reply_source);
             ++delivered;
         }
         return delivered;
@@ -305,7 +308,7 @@ std::optional<std::size_t> UdpServer::broadcast(std::shared_ptr<const std::vecto
                     session.session_id);
                 continue;
             }
-            transport->send_to_shared(session.endpoint, datagram);
+            transport->send_to_shared(session.endpoint, datagram, session.reply_source);
             ++delivered;
 #if AQUA_SERVER_RT_DEBUG_LOG
             delivered_endpoints.push_back(session.endpoint);

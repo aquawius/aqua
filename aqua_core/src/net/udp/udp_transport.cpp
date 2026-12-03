@@ -6,6 +6,7 @@
 // WSAIoctl / SIO_UDP_CONNRESET：关掉 Windows 把 ICMP port unreachable 回送给
 // 收包路径的行为。这两个常量在部分 SDK 下不在 winsock2.h 里，故按需补定义。
 #include <winsock2.h>
+#include <ws2tcpip.h>
 #include <mswsock.h>
 #ifndef SIO_UDP_CONNRESET
 #define SIO_UDP_CONNRESET _WSAIOW(IOC_VENDOR, 12)
@@ -13,9 +14,20 @@
 #ifndef SIO_UDP_NETRESET
 #define SIO_UDP_NETRESET _WSAIOW(IOC_VENDOR, 15)
 #endif
+#ifndef IP_RECVPKTINFO
+#define IP_RECVPKTINFO 7
+#endif
+#ifndef IPV6_RECVPKTINFO
+#define IPV6_RECVPKTINFO 25
+#endif
+#else
+#include <netinet/in.h>
+#include <sys/socket.h>
+#include <sys/types.h>
 #endif
 
 #include <cerrno>
+#include <cstring>
 
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
@@ -25,6 +37,7 @@
 #include <asio/steady_timer.hpp>
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <limits>
@@ -94,6 +107,376 @@ namespace {
         }
     }
 #endif
+
+    // ---- PKTINFO：收包取「本端目的地址/入接口」，发包钉「回包源」----
+    //
+    // 多 IPv6 地址主机上内核按 RFC 6724 选源，常选中隐私临时地址；客户端打的是
+    // 永久地址时，严格 SPI 防火墙按「回包源==请求目的」放行，回程会被丢。
+    // 解法：IPV6_PKTINFO/IP_PKTINFO 收发对称——从哪来的包就从哪个地址回。
+    // 绑定 ::/0.0.0.0 不变，仍监听全部地址。
+
+    struct PktInfoRecv {
+        enum class Status { Ok, WouldBlock, Error };
+        Status status { Status::Error };
+        std::size_t bytes { 0 };
+        asio::error_code ec { };
+        asio::ip::udp::endpoint sender { };
+        ReplySource local { };
+    };
+
+    struct PktInfoSend {
+        enum class Status { Ok, WouldBlock, Error };
+        Status status { Status::Error };
+        std::size_t bytes { 0 };
+        asio::error_code ec { };
+    };
+
+#if defined(_WIN32)
+    using WsaRecvMsgFn = int(WSAAPI*)(SOCKET, LPWSAMSG, LPDWORD, LPWSAOVERLAPPED,
+        LPWSAOVERLAPPED_COMPLETION_ROUTINE);
+
+    [[nodiscard]] WsaRecvMsgFn resolve_wsa_recv_msg(SOCKET s) noexcept
+    {
+        GUID guid = WSAID_WSARECVMSG;
+        WsaRecvMsgFn fn = nullptr;
+        DWORD bytes = 0;
+        if (::WSAIoctl(s, SIO_GET_EXTENSION_FUNCTION_POINTER, &guid, sizeof(guid),
+                &fn, sizeof(fn), &bytes, nullptr, nullptr)
+            == SOCKET_ERROR) {
+            return nullptr;
+        }
+        return fn;
+    }
+#endif
+
+    // 在 socket 上启用 PKTINFO 收包通告。失败只降级（recv_local 恒空、发包退回
+    // 内核选源），不阻止建链——单地址主机上即使没有 PKTINFO 也一切正常。
+    [[nodiscard]] bool enable_pktinfo(asio::ip::udp::socket& socket, bool v6) noexcept
+    {
+        const auto fd = socket.native_handle();
+        const int on = 1;
+        const int level = v6 ? IPPROTO_IPV6 : IPPROTO_IP;
+#if defined(_WIN32)
+        // Windows 用 IP_PKTINFO / IPV6_PKTINFO 同时承担「开关」与「cmsg 类型」；
+        // 没有 Linux 的 IP_RECVPKTINFO / IPV6_RECVPKTINFO。
+        const int opt = v6 ? IPV6_PKTINFO : IP_PKTINFO;
+        return ::setsockopt(fd, level, opt, reinterpret_cast<const char*>(&on), sizeof(on))
+            != SOCKET_ERROR;
+#else
+        const int opt = v6 ? IPV6_RECVPKTINFO : IP_RECVPKTINFO;
+        return ::setsockopt(fd, level, opt, &on, sizeof(on)) == 0;
+#endif
+    }
+
+    void fill_reply_source_from_cmsg(ReplySource& out, bool v6, const void* data) noexcept
+    {
+        if (!data) {
+            return;
+        }
+        if (v6) {
+            const auto* info = static_cast<const in6_pktinfo*>(data);
+            std::array<unsigned char, 16> bytes { };
+            std::memcpy(bytes.data(), &info->ipi6_addr, 16);
+            out.address = asio::ip::address_v6(bytes);
+            out.ifindex = static_cast<int>(info->ipi6_ifindex);
+        } else {
+            const auto* info = static_cast<const in_pktinfo*>(data);
+#if defined(_WIN32)
+            const auto raw = info->ipi_addr.S_un.S_addr;
+#else
+            const auto raw = info->ipi_addr.s_addr;
+#endif
+            out.address = asio::ip::address_v4(asio::ip::address_v4::bytes_type {
+                static_cast<unsigned char>(raw & 0xFF),
+                static_cast<unsigned char>((raw >> 8) & 0xFF),
+                static_cast<unsigned char>((raw >> 16) & 0xFF),
+                static_cast<unsigned char>((raw >> 24) & 0xFF),
+            });
+            out.ifindex = static_cast<int>(info->ipi_ifindex);
+        }
+    }
+
+    // 非阻塞收一条 datagram，解析 PKTINFO 得到 sender + 本端目的地址。
+    // 调用方须已保证 socket 可读；EAGAIN 归 WouldBlock。
+    [[nodiscard]] PktInfoRecv recv_datagram_with_info(
+        asio::ip::udp::socket& socket,
+        std::span<std::byte> buf,
+        bool v6) noexcept
+    {
+        (void)v6;
+        PktInfoRecv out { };
+        const auto fd = socket.native_handle();
+        sockaddr_storage peer { };
+        std::memset(&peer, 0, sizeof(peer));
+        alignas(std::max_align_t) unsigned char cbuf[128] { };
+        void* data_ptr = buf.data();
+
+#if defined(_WIN32)
+        WSABUF wsabuf { static_cast<ULONG>(buf.size()), static_cast<CHAR*>(data_ptr) };
+        WSAMSG msg { };
+        msg.name = reinterpret_cast<SOCKADDR*>(&peer);
+        msg.namelen = sizeof(peer);
+        msg.lpBuffers = &wsabuf;
+        msg.dwBufferCount = 1;
+        msg.Control.buf = reinterpret_cast<CHAR*>(cbuf);
+        msg.Control.len = sizeof(cbuf);
+        msg.dwFlags = 0;
+
+        static thread_local WsaRecvMsgFn recv_msg_fn = nullptr;
+        if (!recv_msg_fn) {
+            recv_msg_fn = resolve_wsa_recv_msg(fd);
+        }
+        if (!recv_msg_fn) {
+            out.status = PktInfoRecv::Status::Error;
+            out.ec = asio::error::operation_not_supported;
+            return out;
+        }
+        DWORD recvd = 0;
+        const int rc = recv_msg_fn(fd, &msg, &recvd, nullptr, nullptr);
+        if (rc == SOCKET_ERROR) {
+            const int werr = ::WSAGetLastError();
+            if (werr == WSAEWOULDBLOCK) {
+                out.status = PktInfoRecv::Status::WouldBlock;
+            } else {
+                out.status = PktInfoRecv::Status::Error;
+                out.ec = asio::error_code(werr, std::system_category());
+            }
+            return out;
+        }
+        out.status = PktInfoRecv::Status::Ok;
+        out.bytes = recvd;
+        if (peer.ss_family == AF_INET6) {
+            const auto* a = reinterpret_cast<const sockaddr_in6*>(&peer);
+            asio::ip::address_v6::bytes_type b { };
+            std::memcpy(b.data(), &a->sin6_addr, 16);
+            out.sender = asio::ip::udp::endpoint(
+                asio::ip::address_v6(b), ntohs(a->sin6_port));
+        } else if (peer.ss_family == AF_INET) {
+            const auto* a = reinterpret_cast<const sockaddr_in*>(&peer);
+            const auto raw = a->sin_addr.S_un.S_addr;
+            out.sender = asio::ip::udp::endpoint(
+                asio::ip::address_v4(asio::ip::address_v4::bytes_type {
+                    static_cast<unsigned char>(raw & 0xFF),
+                    static_cast<unsigned char>((raw >> 8) & 0xFF),
+                    static_cast<unsigned char>((raw >> 16) & 0xFF),
+                    static_cast<unsigned char>((raw >> 24) & 0xFF),
+                }),
+                ntohs(a->sin_port));
+        }
+        for (auto* hdr = WSA_CMSG_FIRSTHDR(&msg); hdr; hdr = WSA_CMSG_NXTHDR(&msg, hdr)) {
+            if (hdr->cmsg_level == IPPROTO_IPV6 && hdr->cmsg_type == IPV6_PKTINFO) {
+                fill_reply_source_from_cmsg(out.local, true, WSA_CMSG_DATA(hdr));
+            } else if (hdr->cmsg_level == IPPROTO_IP && hdr->cmsg_type == IP_PKTINFO) {
+                fill_reply_source_from_cmsg(out.local, false, WSA_CMSG_DATA(hdr));
+            }
+        }
+        return out;
+#else
+        iovec iov { };
+        iov.iov_base = data_ptr;
+        iov.iov_len = buf.size();
+        msghdr msg { };
+        msg.msg_name = &peer;
+        msg.msg_namelen = sizeof(peer);
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cbuf;
+        msg.msg_controllen = sizeof(cbuf);
+        msg.msg_flags = 0;
+
+        const ssize_t recvd = ::recvmsg(fd, &msg, 0);
+        if (recvd < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                out.status = PktInfoRecv::Status::WouldBlock;
+            } else {
+                out.status = PktInfoRecv::Status::Error;
+                out.ec = asio::error_code(errno, std::system_category());
+            }
+            return out;
+        }
+        out.status = PktInfoRecv::Status::Ok;
+        out.bytes = static_cast<std::size_t>(recvd);
+        if (peer.ss_family == AF_INET6) {
+            const auto* a = reinterpret_cast<const sockaddr_in6*>(&peer);
+            asio::ip::address_v6::bytes_type b { };
+            std::memcpy(b.data(), &a->sin6_addr, 16);
+            out.sender = asio::ip::udp::endpoint(
+                asio::ip::address_v6(b), ntohs(a->sin6_port));
+        } else if (peer.ss_family == AF_INET) {
+            const auto* a = reinterpret_cast<const sockaddr_in*>(&peer);
+            const auto raw = a->sin_addr.s_addr;
+            out.sender = asio::ip::udp::endpoint(
+                asio::ip::address_v4(asio::ip::address_v4::bytes_type {
+                    static_cast<unsigned char>(raw & 0xFF),
+                    static_cast<unsigned char>((raw >> 8) & 0xFF),
+                    static_cast<unsigned char>((raw >> 16) & 0xFF),
+                    static_cast<unsigned char>((raw >> 24) & 0xFF),
+                }),
+                ntohs(a->sin_port));
+        }
+        for (auto* hdr = CMSG_FIRSTHDR(&msg); hdr; hdr = CMSG_NXTHDR(&msg, hdr)) {
+            if (hdr->cmsg_level == IPPROTO_IPV6 && hdr->cmsg_type == IPV6_PKTINFO) {
+                fill_reply_source_from_cmsg(out.local, true, CMSG_DATA(hdr));
+            } else if (hdr->cmsg_level == IPPROTO_IP && hdr->cmsg_type == IP_PKTINFO) {
+                fill_reply_source_from_cmsg(out.local, false, CMSG_DATA(hdr));
+            }
+        }
+        return out;
+#endif
+    }
+
+    // 非阻塞发一条 datagram；source.valid() 时用 PKTINFO 钉源。
+    [[nodiscard]] PktInfoSend send_datagram_with_info(
+        asio::ip::udp::socket& socket,
+        const asio::ip::udp::endpoint& target,
+        std::span<const std::byte> data,
+        const ReplySource& source) noexcept
+    {
+        PktInfoSend out { };
+        const auto fd = socket.native_handle();
+        const bool v6 = target.address().is_v6();
+
+        sockaddr_storage peer { };
+        std::memset(&peer, 0, sizeof(peer));
+        socklen_t peer_len = 0;
+        if (v6) {
+            sockaddr_in6 a { };
+            a.sin6_family = AF_INET6;
+            a.sin6_port = htons(target.port());
+            const auto b = target.address().to_v6().to_bytes();
+            std::memcpy(&a.sin6_addr, b.data(), 16);
+            a.sin6_scope_id = target.address().to_v6().scope_id();
+            std::memcpy(&peer, &a, sizeof(a));
+            peer_len = sizeof(a);
+        } else {
+            sockaddr_in a { };
+            a.sin_family = AF_INET;
+            a.sin_port = htons(target.port());
+            const auto b = target.address().to_v4().to_bytes();
+            std::memcpy(&a.sin_addr, b.data(), 4);
+            std::memcpy(&peer, &a, sizeof(a));
+            peer_len = sizeof(a);
+        }
+
+        alignas(std::max_align_t) unsigned char cbuf[128] { };
+        void* data_ptr = const_cast<std::byte*>(data.data());
+
+#if defined(_WIN32)
+        WSABUF wsabuf { static_cast<ULONG>(data.size()), static_cast<CHAR*>(data_ptr) };
+        WSAMSG msg { };
+        msg.name = reinterpret_cast<SOCKADDR*>(&peer);
+        msg.namelen = peer_len;
+        msg.lpBuffers = &wsabuf;
+        msg.dwBufferCount = 1;
+        msg.Control.buf = reinterpret_cast<CHAR*>(cbuf);
+        msg.Control.len = 0;
+        msg.dwFlags = 0;
+        if (source.valid()) {
+            msg.Control.buf = reinterpret_cast<CHAR*>(cbuf);
+            msg.Control.len = static_cast<ULONG>(
+                v6 ? WSA_CMSG_SPACE(sizeof(in6_pktinfo)) : WSA_CMSG_SPACE(sizeof(in_pktinfo)));
+            std::memset(cbuf, 0, msg.Control.len);
+            auto* hdr = WSA_CMSG_FIRSTHDR(&msg);
+            if (!hdr) {
+                out.status = PktInfoSend::Status::Error;
+                out.ec = asio::error::invalid_argument;
+                return out;
+            }
+            if (v6) {
+                hdr->cmsg_level = IPPROTO_IPV6;
+                hdr->cmsg_type = IPV6_PKTINFO;
+                hdr->cmsg_len = WSA_CMSG_LEN(sizeof(in6_pktinfo));
+                auto* info = reinterpret_cast<in6_pktinfo*>(WSA_CMSG_DATA(hdr));
+                std::memset(info, 0, sizeof(*info));
+                const auto b = source.address.to_v6().to_bytes();
+                std::memcpy(&info->ipi6_addr, b.data(), 16);
+                info->ipi6_ifindex = static_cast<ULONG>(source.ifindex);
+            } else {
+                hdr->cmsg_level = IPPROTO_IP;
+                hdr->cmsg_type = IP_PKTINFO;
+                hdr->cmsg_len = WSA_CMSG_LEN(sizeof(in_pktinfo));
+                auto* info = reinterpret_cast<in_pktinfo*>(WSA_CMSG_DATA(hdr));
+                std::memset(info, 0, sizeof(*info));
+                const auto b = source.address.to_v4().to_bytes();
+                info->ipi_addr.S_un.S_addr = static_cast<u_long>(b[0])
+                    | (static_cast<u_long>(b[1]) << 8)
+                    | (static_cast<u_long>(b[2]) << 16)
+                    | (static_cast<u_long>(b[3]) << 24);
+                info->ipi_ifindex = static_cast<ULONG>(source.ifindex);
+            }
+        }
+        DWORD sent = 0;
+        const int rc = ::WSASendMsg(fd, &msg, 0, &sent, nullptr, nullptr);
+        if (rc == SOCKET_ERROR) {
+            const int werr = ::WSAGetLastError();
+            if (werr == WSAEWOULDBLOCK) {
+                out.status = PktInfoSend::Status::WouldBlock;
+            } else {
+                out.status = PktInfoSend::Status::Error;
+                out.ec = asio::error_code(werr, std::system_category());
+            }
+            return out;
+        }
+        out.status = PktInfoSend::Status::Ok;
+        out.bytes = sent;
+        return out;
+#else
+        iovec iov { };
+        iov.iov_base = data_ptr;
+        iov.iov_len = data.size();
+        msghdr msg { };
+        msg.msg_name = &peer;
+        msg.msg_namelen = peer_len;
+        msg.msg_iov = &iov;
+        msg.msg_iovlen = 1;
+        msg.msg_control = cbuf;
+        msg.msg_controllen = 0;
+        msg.msg_flags = 0;
+        if (source.valid()) {
+            if (v6) {
+                std::memset(cbuf, 0, CMSG_SPACE(sizeof(in6_pktinfo)));
+                auto* hdr = reinterpret_cast<cmsghdr*>(cbuf);
+                hdr->cmsg_level = IPPROTO_IPV6;
+                hdr->cmsg_type = IPV6_PKTINFO;
+                hdr->cmsg_len = CMSG_LEN(sizeof(in6_pktinfo));
+                auto* info = reinterpret_cast<in6_pktinfo*>(CMSG_DATA(hdr));
+                std::memset(info, 0, sizeof(*info));
+                const auto b = source.address.to_v6().to_bytes();
+                std::memcpy(&info->ipi6_addr, b.data(), 16);
+                info->ipi6_ifindex = static_cast<unsigned>(source.ifindex);
+                msg.msg_controllen = CMSG_SPACE(sizeof(in6_pktinfo));
+            } else {
+                std::memset(cbuf, 0, CMSG_SPACE(sizeof(in_pktinfo)));
+                auto* hdr = reinterpret_cast<cmsghdr*>(cbuf);
+                hdr->cmsg_level = IPPROTO_IP;
+                hdr->cmsg_type = IP_PKTINFO;
+                hdr->cmsg_len = CMSG_LEN(sizeof(in_pktinfo));
+                auto* info = reinterpret_cast<in_pktinfo*>(CMSG_DATA(hdr));
+                std::memset(info, 0, sizeof(*info));
+                const auto b = source.address.to_v4().to_bytes();
+                info->ipi_addr.s_addr = static_cast<in_addr_t>(b[0])
+                    | (static_cast<in_addr_t>(b[1]) << 8)
+                    | (static_cast<in_addr_t>(b[2]) << 16)
+                    | (static_cast<in_addr_t>(b[3]) << 24);
+                info->ipi_ifindex = static_cast<unsigned>(source.ifindex);
+                msg.msg_controllen = CMSG_SPACE(sizeof(in_pktinfo));
+            }
+        }
+        const ssize_t sent = ::sendmsg(fd, &msg, 0);
+        if (sent < 0) {
+            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+                out.status = PktInfoSend::Status::WouldBlock;
+            } else {
+                out.status = PktInfoSend::Status::Error;
+                out.ec = asio::error_code(errno, std::system_category());
+            }
+            return out;
+        }
+        out.status = PktInfoSend::Status::Ok;
+        out.bytes = static_cast<std::size_t>(sent);
+        return out;
+#endif
+    }
 
 } // namespace
 
@@ -187,6 +570,13 @@ std::expected<void, NetError> UdpTransport::open_and_bind_locked(const std::stri
             // 明确使用 IPv6-only，避免同一个 listener 出现原生 IPv6 与
             // IPv4-mapped IPv6 两种 endpoint 表示。双栈请分别创建 IPv4/IPv6 实例。
             state->socket.set_option(asio::ip::v6_only(true));
+        }
+        // 启用 PKTINFO 收包通告：拿到「本包目的地址/入接口」，回包才能从同一地址
+        // 出去（多 IPv6 地址下否则被严格 SPI 丢弃）。失败只降级，不阻止建链。
+        state->pktinfo_enabled = enable_pktinfo(state->socket, bind_address.is_v6());
+        if (!state->pktinfo_enabled) {
+            log_warn_fmt("event=udp.pktinfo_unavailable family={}",
+                bind_address.is_v6() ? "v6" : "v4");
         }
 #if defined(_WIN32)
         // 必须在 bind 之前：一旦开始收发，Winsock 可能已经把 ICMP 错误挂上来。
@@ -431,11 +821,12 @@ bool UdpTransport::post_on_strand_after_stop(std::function<void()> task)
 // 异常（bad_alloc 等）不允许传出——调用方可能是 packetizer 或 IO 回调线程，
 // 抛出会使其异常退出；统一降级为 debug 日志。
 void UdpTransport::send_to(const asio::ip::udp::endpoint& target,
-    std::span<const std::byte> data)
+    std::span<const std::byte> data,
+    const ReplySource& source)
 {
     try {
         auto buf = std::make_shared<std::vector<std::byte>>(data.begin(), data.end());
-        send_to_shared(target, std::move(buf));
+        send_to_shared(target, std::move(buf), source);
     } catch (const std::system_error& e) {
         state_->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
         log_debug_fmt("event=udp.send_failed code={} err=\"{}\"",
@@ -453,7 +844,8 @@ void UdpTransport::send_to(const asio::ip::udp::endpoint& target,
 // send 线程↔ioc 泵 rendezvous 就此消除。溢出丢弃只影响本目标（lane）。
 void UdpTransport::send_to_shared(
     const asio::ip::udp::endpoint& target,
-    std::shared_ptr<const std::vector<std::byte>> data)
+    std::shared_ptr<const std::vector<std::byte>> data,
+    const ReplySource& source)
 {
     if (!data || data->empty() || target.port() == 0) {
         return;
@@ -484,7 +876,7 @@ void UdpTransport::send_to_shared(
                 state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
                 dropped = true;
             }
-            lane->local.push_back(std::move(data));
+            lane->local.push_back(TxItem { std::move(data), source });
             lane->queued.store(
                 lane->tail.load(std::memory_order_relaxed)
                     - lane->head.load(std::memory_order_relaxed) + lane->local.size(),
@@ -499,7 +891,8 @@ void UdpTransport::send_to_shared(
                 dropped = true;
                 newest_dropped = true;
             } else {
-                lane->ring[tail & (config::UDP_MAX_QUEUED_DATAGRAMS - 1)] = std::move(data);
+                lane->ring[tail & (config::UDP_MAX_QUEUED_DATAGRAMS - 1)]
+                    = TxItem { std::move(data), source };
                 lane->tail.store(tail + 1, std::memory_order_release);
                 lane->queued.store(tail + 1 - lane->head.load(std::memory_order_relaxed),
                     std::memory_order_relaxed);
@@ -650,7 +1043,7 @@ void UdpTransport::drain_lane(const std::shared_ptr<State>& state,
     auto head = lane->head.load(std::memory_order_relaxed);
     const auto tail = lane->tail.load(std::memory_order_acquire);
     while (head != tail) {
-        lane->ring[head & kMask].reset();
+        lane->ring[head & kMask] = TxItem { };
         ++head;
         ++dropped;
         lane->head.store(head, std::memory_order_release);
@@ -683,33 +1076,144 @@ void UdpTransport::pump_lane(const std::shared_ptr<State>& state,
         }
         bool initiate_failed = false;
         if (!dead) {
-            std::shared_ptr<const std::vector<std::byte>> payload;
+            TxItem item { };
             // ACK/control 必须先于积压 audio 出队；否则 pacing 突发时 ACK 会被
             // 音频队列持续阻塞，直接放大 heartbeat miss 与误判路径死亡的风险。
             if (!lane->local.empty()) {
-                payload = std::move(lane->local.front());
+                item = std::move(lane->local.front());
                 lane->local.pop_front();
             } else {
                 const auto head = lane->head.load(std::memory_order_relaxed);
                 if (head != lane->tail.load(std::memory_order_acquire)) {
-                    payload = std::move(lane->ring[head & kMask]);
+                    item = std::move(lane->ring[head & kMask]);
                     lane->head.store(head + 1, std::memory_order_release);
                 }
             }
-            if (payload) {
+            if (item.payload) {
                 lane->queued.store(
                     lane->tail.load(std::memory_order_relaxed)
                         - lane->head.load(std::memory_order_relaxed) + lane->local.size(),
                     std::memory_order_relaxed);
+                if (log_level_enabled(LogLevel::Trace)) {
+                    log_trace_fmt("event=udp.send_started bytes={} peer={} pin_source={}",
+                        item.payload->size(),
+                        format_host_port(lane->target.address().to_string(), lane->target.port()),
+                        item.source.valid() ? "yes" : "no");
+                }
+
+                if (item.source.valid()) {
+                    // PKTINFO 钉源：sendmsg 同步完成；WouldBlock 时挂 wait_write 重试。
+                    // 不走 async_send_to——那条路径无法携带 cmsg 源地址。
+                    const auto r = send_datagram_with_info(
+                        state->socket, lane->target, *item.payload, item.source);
+                    if (r.status == PktInfoSend::Status::Ok) {
+                        state->tx_packets.fetch_add(1, std::memory_order_relaxed);
+                        state->tx_bytes.fetch_add(r.bytes, std::memory_order_relaxed);
+                        if (log_level_enabled(LogLevel::Trace)) {
+                            log_trace_fmt("event=udp.send_completed bytes={}", r.bytes);
+                        }
+                        continue;
+                    }
+                    if (r.status == PktInfoSend::Status::WouldBlock) {
+                        lane->sending = true;
+                        lane->inflight.fetch_add(1, std::memory_order_acq_rel);
+                        auto payload = item.payload;
+                        const auto source = item.source;
+                        const auto target = lane->target;
+                        try {
+                            state->socket.async_wait(asio::ip::udp::socket::wait_write,
+                                asio::bind_executor(state->strand,
+                                    [state, lane, payload, source, target](
+                                        const asio::error_code& wait_ec) {
+                                        lane->sending = false;
+                                        lane->inflight.fetch_sub(1, std::memory_order_acq_rel);
+                                        if (wait_ec) {
+                                            const bool expected_shutdown
+                                                = wait_ec == asio::error::operation_aborted
+                                                && state->stopped.load(std::memory_order_acquire);
+                                            if (!expected_shutdown) {
+                                                state->tx_errors.fetch_add(1, std::memory_order_relaxed);
+                                            }
+                                        } else {
+                                            const auto rr = send_datagram_with_info(
+                                                state->socket, target, *payload, source);
+                                            if (rr.status == PktInfoSend::Status::Ok) {
+                                                state->tx_packets.fetch_add(1, std::memory_order_relaxed);
+                                                state->tx_bytes.fetch_add(rr.bytes, std::memory_order_relaxed);
+                                            } else {
+                                                state->tx_errors.fetch_add(1, std::memory_order_relaxed);
+                                                const auto now_ns = static_cast<std::int64_t>(
+                                                    util::steady_now_ns());
+                                                auto last = state->tx_error_log_ns.load(
+                                                    std::memory_order_relaxed);
+                                                if (last == 0
+                                                    || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
+                                                    state->tx_error_log_ns.store(now_ns,
+                                                        std::memory_order_relaxed);
+                                                    log_debug_fmt(
+                                                        "event=udp.send_failed err=\"{}\" errors_total={}",
+                                                        aqua::log_quote(format_system_error_message(
+                                                            rr.ec ? rr.ec : asio::error::no_buffer_space)),
+                                                        state->tx_errors.load(std::memory_order_relaxed));
+                                                }
+                                            }
+                                        }
+                                        pump_lane(state, lane);
+                                    }));
+                            return;
+                        } catch (const std::exception& e) {
+                            lane->sending = false;
+                            lane->inflight.fetch_sub(1, std::memory_order_acq_rel);
+                            state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
+                            state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
+                            log_error_fmt("event=udp.send_initiate_failed err=\"{}\"",
+                                aqua::log_quote(format_exception_message(e)));
+                            initiate_failed = true;
+                        } catch (...) {
+                            lane->sending = false;
+                            lane->inflight.fetch_sub(1, std::memory_order_acq_rel);
+                            state->tx_dropped.fetch_add(1, std::memory_order_relaxed);
+                            state->tx_enqueue_failures.fetch_add(1, std::memory_order_relaxed);
+                            log_error("event=udp.send_initiate_failed reason=unknown_exception");
+                            initiate_failed = true;
+                        }
+                        continue;
+                    }
+                    // 钉源失败（地址已消失 / 平台拒绝）：退回内核选源再试一次，
+                    // 保证包不丢——严格防火墙场景下源不对称会被丢，但比完全不发强。
+                    const auto fallback = send_datagram_with_info(
+                        state->socket, lane->target, *item.payload, ReplySource { });
+                    if (fallback.status == PktInfoSend::Status::Ok) {
+                        state->tx_packets.fetch_add(1, std::memory_order_relaxed);
+                        state->tx_bytes.fetch_add(fallback.bytes, std::memory_order_relaxed);
+                        log_debug_fmt(
+                            "event=udp.pinned_send_fallback err=\"{}\"",
+                            aqua::log_quote(format_system_error_message(
+                                r.ec ? r.ec : asio::error::no_buffer_space)));
+                        continue;
+                    }
+                    state->tx_errors.fetch_add(1, std::memory_order_relaxed);
+                    {
+                        const auto now_ns = static_cast<std::int64_t>(util::steady_now_ns());
+                        auto last = state->tx_error_log_ns.load(std::memory_order_relaxed);
+                        if (last == 0 || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
+                            state->tx_error_log_ns.store(now_ns, std::memory_order_relaxed);
+                            log_debug_fmt("event=udp.send_failed err=\"{}\" errors_total={}",
+                                aqua::log_quote(format_system_error_message(
+                                    fallback.ec ? fallback.ec : (r.ec ? r.ec : asio::error::no_buffer_space))),
+                                state->tx_errors.load(std::memory_order_relaxed));
+                        }
+                    }
+                    continue;
+                }
+
+                // 无 source：async_send_to 快路径（client / 单地址默认）。
                 lane->sending = true;
                 lane->inflight.fetch_add(1, std::memory_order_acq_rel);
-                if (log_level_enabled(LogLevel::Trace)) {
-                    log_trace_fmt("event=udp.send_started bytes={} peer={}", payload->size(),
-                        format_host_port(lane->target.address().to_string(), lane->target.port()));
-                }
                 try {
                     // payload 由完成回调捕获保活：即使 stop() 与在途发送并发，
                     // 缓冲也有效到回调运行结束（in-flight 永不因溢出被移除）。
+                    auto payload = item.payload;
                     state->socket.async_send_to(
                         asio::buffer(*payload), lane->target,
                         asio::bind_executor(state->strand,
@@ -864,6 +1368,11 @@ asio::ip::udp::endpoint UdpTransport::local_endpoint() const noexcept
     return state_->local_endpoint;
 }
 
+ReplySource UdpTransport::current_recv_local() const noexcept
+{
+    return state_->recv_local;
+}
+
 // 聚合统计快照。计数项均为 relaxed 读，多线程下是近似值；tx_queue_depth 是
 // 所有 lane 待发深度之和（当前为 per-target 合计口径，仍不含 in-flight）。
 UdpTransportStats UdpTransport::stats() const noexcept
@@ -904,11 +1413,14 @@ void UdpTransport::do_receive(const std::shared_ptr<State>& state)
     // 注：此处故意无日志。曾经每投递一次打一行 local endpoint（常量，零信息），
     // 在 trace 视图里和每个包的 datagram 行 1:1 重复；循环活着由收包行自证，
     // 起停由 start/stop 行覆盖。
-    state->socket.async_receive_from(
-        asio::buffer(state->recv_buf), state->recv_endpoint,
+    //
+    // 收包用 async_wait(wait_read) + 非阻塞 recvmsg：只有 recvmsg 能带回
+    // PKTINFO「本端目的地址/入接口」，回包源钉扎依赖它。EAGAIN（惊醒）只重投。
+    state->socket.async_wait(asio::ip::udp::socket::wait_read,
         asio::bind_executor(state->strand,
-            [state](const asio::error_code& ec, std::size_t bytes) {
-                if (ec) {
+            [state](const asio::error_code& wait_ec) {
+                if (wait_ec) {
+                    const auto& ec = wait_ec;
                     // operation_aborted：socket 被 stop() 取消/关闭，正常退出，
                     // 不再投递接收。
                     if (ec == asio::error::operation_aborted
@@ -976,10 +1488,69 @@ void UdpTransport::do_receive(const std::shared_ptr<State>& state)
                     return;
                 }
 
+                const bool v6 = state->local_endpoint.address().is_v6();
+                const auto rx = recv_datagram_with_info(state->socket, state->recv_buf, v6);
+                if (rx.status == PktInfoRecv::Status::WouldBlock) {
+                    do_receive(state);
+                    return;
+                }
+                if (rx.status == PktInfoRecv::Status::Error) {
+                    const auto& ec = rx.ec;
+                    // 与旧 async_receive_from 错误路径同一套退避/分类。
+                    const auto consec = state->rx_consecutive_errors.fetch_add(
+                                            1, std::memory_order_relaxed)
+                        + 1;
+                    state->rx_last_error_code.store(
+                        static_cast<std::uint32_t>(ec.value()), std::memory_order_relaxed);
+                    if (is_unreachable_noise(ec)) {
+                        state->rx_unreachable.fetch_add(1, std::memory_order_relaxed);
+                    } else {
+                        state->rx_errors.fetch_add(1, std::memory_order_relaxed);
+                    }
+                    if (consec == 1) {
+                        log_debug_fmt("event=udp.recv_error err=\"{}\" consecutive=1",
+                            aqua::log_quote(format_system_error_message(ec)));
+                    } else {
+                        log_trace_fmt("event=udp.recv_error err=\"{}\" consecutive={}",
+                            aqua::log_quote(format_system_error_message(ec)), consec);
+                    }
+                    if (state->socket.is_open()) {
+                        if (consec >= config::UDP_RX_BACKOFF_THRESHOLD) {
+                            const auto shift = std::min<std::uint32_t>(
+                                consec - config::UDP_RX_BACKOFF_THRESHOLD, 5u);
+                            const auto delay_ms = std::min<std::uint32_t>(
+                                config::UDP_RX_BACKOFF_MAX_MS,
+                                config::UDP_RX_BACKOFF_BASE_MS << shift);
+                            auto timer = std::make_shared<asio::steady_timer>(state->strand);
+                            timer->expires_after(std::chrono::milliseconds(delay_ms));
+                            timer->async_wait([state, timer](const asio::error_code&) {
+                                if (!state->stopped.load(std::memory_order_acquire)
+                                    && state->socket.is_open()) {
+                                    do_receive(state);
+                                } else {
+                                    state->receiving = false;
+                                }
+                            });
+                        } else {
+                            do_receive(state);
+                        }
+                    } else {
+                        state->receiving = false;
+                    }
+                    return;
+                }
+
+                state->recv_endpoint = rx.sender;
+                state->recv_local = rx.local;
+                const auto bytes = rx.bytes;
+
                 // 成功收包：更新统计后上交回调。
                 if (log_level_enabled(LogLevel::Trace)) {
-                    log_trace_fmt("event=udp.datagram bytes={} peer={}", bytes,
-                        format_host_port(state->recv_endpoint.address().to_string(), state->recv_endpoint.port()));
+                    log_trace_fmt("event=udp.datagram bytes={} peer={} local={}", bytes,
+                        format_host_port(state->recv_endpoint.address().to_string(), state->recv_endpoint.port()),
+                        rx.local.valid()
+                            ? format_host_port(rx.local.address.to_string(), 0)
+                            : std::string("-"));
                 }
                 state->rx_packets.fetch_add(1, std::memory_order_relaxed);
                 state->rx_bytes.fetch_add(bytes, std::memory_order_relaxed);

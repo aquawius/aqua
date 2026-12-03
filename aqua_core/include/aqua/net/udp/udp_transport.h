@@ -44,6 +44,7 @@
 //   停止后的 transport 不可复用（send / start_receive 会因 stopped 静默失败），
 //   重连/重启请新建实例。
 
+#include "aqua/net/address/reply_source.h"
 #include "aqua/net/net_error.h"
 #include "aqua/config/network_config.h"
 
@@ -163,8 +164,11 @@ public:
     // 定向发送（拷贝语义）：先把 data 复制进新分配的共享缓冲再入队，
     // 调用方无需保活 data。适合 Heartbeat/ACK 等低频小包；音频广播等高频路径
     // 请用 send_to_shared() 避免逐包拷贝。
+    // source 非空时用 IPV6_PKTINFO/IP_PKTINFO 钉住源地址与出接口（回包对称）；
+    // 空 = 交给内核源地址选择（client / 单地址主机的默认路径）。
     void send_to(const asio::ip::udp::endpoint& target,
-        std::span<const std::byte> data);
+        std::span<const std::byte> data,
+        const ReplySource& source = { });
     // 定向发送（共享缓冲）：每个目标 endpoint 一条独立有界队列（TxLane），
     // 队列只持有 shared_ptr，不重复拷贝 payload。同一份缓冲可安全地发给多个
     // endpoint（广播零拷贝扇出：各 lane 持有同一 shared_ptr）。溢出丢弃只影响
@@ -172,8 +176,10 @@ public:
     // 生产者不能动消费者持有的头槽），strand 本地队列 drop-oldest。
     // 调用方契约：同一时刻至多一个外部（非 strand）生产者线程；strand 内的
     // 调用自动路由到本地队列（见文件头并发模型）。
+    // source 语义同 send_to：每条 datagram 自带回包源，队列传输无需再查 lane。
     void send_to_shared(const asio::ip::udp::endpoint& target,
-        std::shared_ptr<const std::vector<std::byte>> data);
+        std::shared_ptr<const std::vector<std::byte>> data,
+        const ReplySource& source = { });
 
     // 便捷发送：发给 set_remote() 指定的默认目标（拷贝语义）。
     // 未设置远端时丢弃并记录 debug（高频音频路径下不应因误用刷 error 日志）。
@@ -197,6 +203,11 @@ public:
     // 用于 bind 端口=0 后查询 OS 实际分配的端口。
     [[nodiscard]] asio::ip::udp::endpoint local_endpoint() const noexcept;
 
+    // 仅在 ReceiveHandler 调用期间（strand 上）有效：本包的目的地址与入接口
+    // （IPV6_PKTINFO / IP_PKTINFO）。回包源钉扎用它——「从哪来的包就从哪个地址回」。
+    // 平台未启用 PKTINFO 时返回空 ReplySource，发送端退回内核源地址选择。
+    [[nodiscard]] ReplySource current_recv_local() const noexcept;
+
     // 采集统计快照（字段含义见 UdpTransportStats）。
     [[nodiscard]] UdpTransportStats stats() const noexcept;
 
@@ -214,15 +225,20 @@ private:
     // local：strand 私有 deque。strand 上的调用方（heartbeat ACK）入队走这里，
     // 与泵同线程串行，drop-oldest 可直接做。两条队列共用 lane 总上界，local 容量
     // 被预留且优先于 audio 出队，持续音频流量不能饿死 ACK/control。
+    // 一条待发 datagram：payload + 本包回包源。source 随包走（不放 lane），
+    // 天然无「lane 上的 source 被并发更新」竞态；空 source = 内核选源。
+    struct TxItem {
+        std::shared_ptr<const std::vector<std::byte>> payload;
+        ReplySource source { };
+    };
+
     struct TxLane {
         asio::ip::udp::endpoint target { };
-        std::array<std::shared_ptr<const std::vector<std::byte>>,
-            config::UDP_MAX_QUEUED_DATAGRAMS>
-            ring { };
+        std::array<TxItem, config::UDP_MAX_QUEUED_DATAGRAMS> ring { };
         // head/tail 各占一条缓存行，避免生产者/消费者伪共享。
         alignas(64) std::atomic<std::size_t> head { 0 };
         alignas(64) std::atomic<std::size_t> tail { 0 };
-        std::deque<std::shared_ptr<const std::vector<std::byte>>> local; // 仅 strand
+        std::deque<TxItem> local; // 仅 strand
         bool sending { false }; // 仅 strand：本 lane 有在途 async_send_to
         // 跨线程泵调度标志：false→true 的赢家负责 post 泵任务；泵空退时
         // store(false) 后必须复查队列（防丢唤醒，见 pump_lane）。
@@ -285,6 +301,11 @@ private:
             "the receive with WSAEMSGSIZE and drive the shared per-transport backoff");
         std::array<std::byte, RECV_BUF_SIZE> recv_buf { };
         asio::ip::udp::endpoint recv_endpoint { }; // 当前收包来源（仅 strand 上访问）
+        // 当前收包的本端目的地址/入接口（仅 strand 上访问，handler 内经
+        // current_recv_local() 读取）。
+        ReplySource recv_local { };
+        // PKTINFO 是否已启用（收包能拿到目的地址、发包能钉源）。
+        bool pktinfo_enabled { false };
         asio::ip::udp::endpoint local_endpoint { }; // bind 成功时的本地地址快照
 
         // ---- 每目标发送队列注册表（per-client lanes）----

@@ -2,6 +2,7 @@
 #define AQUA_SESSION_SESSION_MANAGER_H
 
 #include "aqua/net/address/ip_family.h"
+#include "aqua/net/address/reply_source.h"
 
 #include <asio.hpp>
 
@@ -34,6 +35,9 @@ public:
         // 该会话绑定的流（按客户端编码）。0 = 未绑定（旧路径 / 未协商）。
         // 数据面扇出按它筛选：同一条 datagram 只发给属于该流的会话。
         std::uint32_t stream_id = 0;
+        // 回包源（收包目的地址/入接口）。audio 扇出用它钉源，避免多 IPv6 地址下
+        // 内核选源漂移导致严格防火墙丢回程。空 = 未知（PKTINFO 未启用）。
+        net::ReplySource reply_source { };
     };
 
     // SessionManager 只描述“当前仍存在的 session”。移除/超时后对象直接从表中消失，
@@ -79,6 +83,8 @@ public:
         net::IpFamily expected_family { net::IpFamily::Unknown };
         // 会话绑定的流。0 = 未绑定。
         std::uint32_t stream_id = 0;
+        // 最近一次 heartbeat 观测到的本端回包源（见 ConnectedSession::reply_source）。
+        net::ReplySource reply_source { };
         std::chrono::steady_clock::time_point created_at;
         std::chrono::steady_clock::time_point last_seen;
         SessionState state = SessionState::Created;
@@ -146,8 +152,10 @@ public:
     //   - session 不存在；
     //   - **同 id 但来自另一族**（族粘性 INV-3）：一个 session 的两条 socket 只可能
     //     是旧连接残留或伪造 —— 换族必须重连（= 新 session）。
+    // local 为该包的本端目的地址/入接口（PKTINFO）。随 endpoint 一起记入 session，
+    // 供 audio 扇出钉回包源。可缺省（测试/无 PKTINFO 路径）。
     HeartbeatOutcome on_heartbeat(session_id_t id, const asio::ip::udp::endpoint& endpoint,
-        net::IpFamily family);
+        net::IpFamily family, const net::ReplySource& local = { });
 
     // 控制面 Keepalive 的存活刷新：session 存在即更新 last_seen 并返回 true，
     // 不存在返回 false（调用方应停止，而非重试）。不碰 endpoint 与状态。

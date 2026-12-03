@@ -428,6 +428,7 @@ strand 上的调用方（如 heartbeat ACK）
     - 连接来自哪条 acceptor，peer 的族就确定，不需要解析对端地址，也不会出现 `::ffff:`；
     - 控制面与数据面同开同关：某族 UDP 没绑上就不为该族开 TCP 监听，客户端根本连不上；
     - 数据面回包从收到该包的同一族 socket 发出，保持 NAT 映射。
+    - 回包**源地址**用 `IPV6_PKTINFO` / `IP_PKTINFO` 钉成「该包的目的地址」（见 §7.4）。
 - 只有 UDP 实际绑定成功的族才配置为控制面监听地址（`ControlServerConfig` 的 v4/v6）；不是 “先accept再在 Connect 期做族准入”。
 - 绑定降级规则：
     - pin 了具体地址的族绑定失败 ⇒ 启动失败（不静默换地址）；
@@ -454,6 +455,19 @@ strand 上的调用方（如 heartbeat ACK）
 - `expected_family`（Connect 期 peer 族）只用于“这一族有人在等首包”的健康记账；未建连的会话在 `connected_family_counts()`
   里不属于任何族，靠它和 `pending_family_counts()` 覆盖。
 - 逐族 heartbeat 计数与健康告警（§6.4）分开统计；合计口径下“v4 正常、v6 已死”会被掩盖，因此诊断/告警必须按族看。
+
+### 7.4 回包源地址钉扎（PKTINFO）
+
+多 IPv6 地址主机（永久 + 隐私临时）上，内核按 RFC 6724 为出站 UDP 选源，常选中临时地址；
+客户端若把 UDP 发往永久地址，严格 SPI/有状态防火墙按「回包源 == 请求目的」放行，回程会被丢
+（TCP 控制面仍成功，表现为「控制面通、数据面死」）。
+
+- 收包：`IPV6_RECVPKTINFO` / `IP_RECVPKTINFO` + `recvmsg`/`WSARecvMsg` 取回**本包目的地址与入接口**。
+- 回包（HeartbeatAck）与后续 audio：`sendmsg`/`WSASendMsg` 携带 `ReplySource`（目的地址 + ifindex），
+  做到「从哪来的包就从哪个地址回」。会话在 `on_heartbeat` 记住该 `ReplySource`，扇出时带上。
+- 绑定 `::` / `0.0.0.0` **不变**：仍监听全部地址；只是不再把源地址交给内核随缘选。
+- 平台未启用 PKTINFO 时 `ReplySource` 为空，发送退回内核源地址选择（与旧行为一致）。
+- 钉源发送失败（地址已删除等）时**退回无钉源再试一次**，保证包不丢；打 `udp.pinned_send_fallback`。
 
 ## 8. 存活、超时与重连
 
