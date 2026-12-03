@@ -14,12 +14,6 @@
 #ifndef SIO_UDP_NETRESET
 #define SIO_UDP_NETRESET _WSAIOW(IOC_VENDOR, 15)
 #endif
-#ifndef IP_RECVPKTINFO
-#define IP_RECVPKTINFO 7
-#endif
-#ifndef IPV6_RECVPKTINFO
-#define IPV6_RECVPKTINFO 25
-#endif
 #else
 #include <netinet/in.h>
 #include <sys/socket.h>
@@ -157,13 +151,20 @@ namespace {
         const int on = 1;
         const int level = v6 ? IPPROTO_IPV6 : IPPROTO_IP;
 #if defined(_WIN32)
-        // Windows 用 IP_PKTINFO / IPV6_PKTINFO 同时承担「开关」与「cmsg 类型」；
-        // 没有 Linux 的 IP_RECVPKTINFO / IPV6_RECVPKTINFO。
+        // Windows：IP_PKTINFO / IPV6_PKTINFO 一身两职（开关 + cmsg 类型）。
         const int opt = v6 ? IPV6_PKTINFO : IP_PKTINFO;
         return ::setsockopt(fd, level, opt, reinterpret_cast<const char*>(&on), sizeof(on))
             != SOCKET_ERROR;
 #else
+        // Linux/Android：IPv6 开关是 IPV6_RECVPKTINFO（cmsg 类型才是 IPV6_PKTINFO）；
+        // IPv4 **没有** IP_RECVPKTINFO 这个名字（bionic/glibc 均无，Android NDK 直接
+        // 编译不过）——IP_PKTINFO 一身两职，与 Windows 同名同职。BSD/macOS 的 IPv4
+        // 开关才是 IP_RECVPKTINFO。
+#if defined(__linux__)
+        const int opt = v6 ? IPV6_RECVPKTINFO : IP_PKTINFO;
+#else
         const int opt = v6 ? IPV6_RECVPKTINFO : IP_RECVPKTINFO;
+#endif
         return ::setsockopt(fd, level, opt, &on, sizeof(on)) == 0;
 #endif
     }

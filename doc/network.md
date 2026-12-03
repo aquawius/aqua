@@ -462,7 +462,7 @@ strand 上的调用方（如 heartbeat ACK）
 客户端若把 UDP 发往永久地址，严格 SPI/有状态防火墙按「回包源 == 请求目的」放行，回程会被丢
 （TCP 控制面仍成功，表现为「控制面通、数据面死」）。
 
-- 收包：`IPV6_RECVPKTINFO` / `IP_RECVPKTINFO` + `recvmsg`/`WSARecvMsg` 取回**本包目的地址与入接口**。
+- 收包：先用 `IPV6_RECVPKTINFO` / `IP_PKTINFO` 开启通告（IPv4 的开关与 cmsg 类型同名；Windows 为 `IPV6_PKTINFO` / `IP_PKTINFO`），再用 `recvmsg`/`WSARecvMsg` 取回**本包目的地址与入接口**。
 - 回包（HeartbeatAck）与后续 audio：`sendmsg`/`WSASendMsg` 携带 `ReplySource`（目的地址 + ifindex），
   做到「从哪来的包就从哪个地址回」。会话在 `on_heartbeat` 记住该 `ReplySource`，扇出时带上。
 - 绑定 `::` / `0.0.0.0` **不变**：仍监听全部地址；只是不再把源地址交给内核随缘选。
