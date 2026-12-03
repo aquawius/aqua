@@ -369,7 +369,9 @@ namespace {
         msg.namelen = peer_len;
         msg.lpBuffers = &wsabuf;
         msg.dwBufferCount = 1;
-        msg.Control.buf = reinterpret_cast<CHAR*>(cbuf);
+        // 无 cmsg 时 Control.buf 必须为 NULL：buf 非空 + len=0 会让 WSASendMsg
+        // 直接报 WSAEFAULT（实测；POSIX 则是 controllen=0 即忽略 msg_control）。
+        msg.Control.buf = nullptr;
         msg.Control.len = 0;
         msg.dwFlags = 0;
         if (source.valid()) {
@@ -399,6 +401,9 @@ namespace {
                 auto* info = reinterpret_cast<in_pktinfo*>(WSA_CMSG_DATA(hdr));
                 std::memset(info, 0, sizeof(*info));
                 const auto b = source.address.to_v4().to_bytes();
+                // Windows 的 in_pktinfo 只有 ipi_addr + ipi_ifindex 两个成员
+                // （无 ipi_spec_dst）：MSDN 明确 ipi_addr 在 WSASendMsg 时就是
+                // 要写进 IP 头的源地址，收包时则是包的目的地址。
                 info->ipi_addr.S_un.S_addr = static_cast<u_long>(b[0])
                     | (static_cast<u_long>(b[1]) << 8)
                     | (static_cast<u_long>(b[2]) << 16)
@@ -430,12 +435,15 @@ namespace {
         msg.msg_namelen = peer_len;
         msg.msg_iov = &iov;
         msg.msg_iovlen = 1;
-        msg.msg_control = cbuf;
+        // 无 cmsg 时不留悬挂指针（controllen=0 时 POSIX 本就忽略 msg_control，
+        // 但与 Windows 侧的 Control.buf=NULL 约定保持一致）。
+        msg.msg_control = nullptr;
         msg.msg_controllen = 0;
         msg.msg_flags = 0;
         if (source.valid()) {
             if (v6) {
                 std::memset(cbuf, 0, CMSG_SPACE(sizeof(in6_pktinfo)));
+                msg.msg_control = cbuf;
                 auto* hdr = reinterpret_cast<cmsghdr*>(cbuf);
                 hdr->cmsg_level = IPPROTO_IPV6;
                 hdr->cmsg_type = IPV6_PKTINFO;
@@ -448,6 +456,7 @@ namespace {
                 msg.msg_controllen = CMSG_SPACE(sizeof(in6_pktinfo));
             } else {
                 std::memset(cbuf, 0, CMSG_SPACE(sizeof(in_pktinfo)));
+                msg.msg_control = cbuf;
                 auto* hdr = reinterpret_cast<cmsghdr*>(cbuf);
                 hdr->cmsg_level = IPPROTO_IP;
                 hdr->cmsg_type = IP_PKTINFO;
@@ -455,10 +464,21 @@ namespace {
                 auto* info = reinterpret_cast<in_pktinfo*>(CMSG_DATA(hdr));
                 std::memset(info, 0, sizeof(*info));
                 const auto b = source.address.to_v4().to_bytes();
-                info->ipi_addr.s_addr = static_cast<in_addr_t>(b[0])
+                const auto raw = static_cast<in_addr_t>(b[0])
                     | (static_cast<in_addr_t>(b[1]) << 8)
                     | (static_cast<in_addr_t>(b[2]) << 16)
                     | (static_cast<in_addr_t>(b[3]) << 24);
+                // 发包源字段平台分歧（收包侧 ipi_addr=目的地址在各家一致）：
+                //   Linux/Android：内核 ip_cmsg_send **只读 ipi_spec_dst** 作源地址，
+                //     ipi_addr 在发送路径被忽略（它是收包目的字段）——只写 ipi_addr
+                //     的钉源在 Linux 上是静默无效的；
+                //   BSD/macOS：同样以 ipi_spec_dst 表示源地址（与 IP_SENDSRCADDR
+                //     同语义）；部分版本对 IP_PKTINFO 发包 cmsg 支持不全，未支持时
+                //     等同内核选源（无害降级）。
+                // Windows 的 in_pktinfo 没有 ipi_spec_dst 成员（见上方 Windows 分支）。
+                // 这里两个字段都写：谁被读谁生效，跨平台行为一致。
+                info->ipi_addr.s_addr = raw;
+                info->ipi_spec_dst.s_addr = raw;
                 info->ipi_ifindex = static_cast<unsigned>(source.ifindex);
                 msg.msg_controllen = CMSG_SPACE(sizeof(in_pktinfo));
             }
@@ -1141,7 +1161,37 @@ void UdpTransport::pump_lane(const std::shared_ptr<State>& state,
                                             if (rr.status == PktInfoSend::Status::Ok) {
                                                 state->tx_packets.fetch_add(1, std::memory_order_relaxed);
                                                 state->tx_bytes.fetch_add(rr.bytes, std::memory_order_relaxed);
+                                            } else if (rr.status == PktInfoSend::Status::Error) {
+                                                // 钉源失败：同同步路径退回内核选源，保证包不丢。
+                                                const auto fb = send_datagram_with_info(
+                                                    state->socket, target, *payload, ReplySource { });
+                                                if (fb.status == PktInfoSend::Status::Ok) {
+                                                    state->tx_packets.fetch_add(1, std::memory_order_relaxed);
+                                                    state->tx_bytes.fetch_add(fb.bytes, std::memory_order_relaxed);
+                                                    log_debug_fmt(
+                                                        "event=udp.pinned_send_fallback err=\"{}\"",
+                                                        aqua::log_quote(format_system_error_message(
+                                                            rr.ec ? rr.ec : asio::error::no_buffer_space)));
+                                                } else {
+                                                    state->tx_errors.fetch_add(1, std::memory_order_relaxed);
+                                                    const auto now_ns = static_cast<std::int64_t>(
+                                                        util::steady_now_ns());
+                                                    auto last = state->tx_error_log_ns.load(
+                                                        std::memory_order_relaxed);
+                                                    if (last == 0
+                                                        || now_ns - last >= config::LOG_THROTTLE_INTERVAL_NS) {
+                                                        state->tx_error_log_ns.store(now_ns,
+                                                            std::memory_order_relaxed);
+                                                        log_debug_fmt(
+                                                            "event=udp.send_failed err=\"{}\" errors_total={}",
+                                                            aqua::log_quote(format_system_error_message(
+                                                                fb.ec ? fb.ec
+                                                                      : (rr.ec ? rr.ec : asio::error::no_buffer_space))),
+                                                            state->tx_errors.load(std::memory_order_relaxed));
+                                                    }
+                                                }
                                             } else {
+                                                // 重试后仍不可写（极罕见）：计错丢弃。
                                                 state->tx_errors.fetch_add(1, std::memory_order_relaxed);
                                                 const auto now_ns = static_cast<std::int64_t>(
                                                     util::steady_now_ns());

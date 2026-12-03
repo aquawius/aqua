@@ -3,7 +3,8 @@
 // 严格 SPI 防火墙按「回包源==请求目的」放行，源漂移会被丢回程。
 // 本测试用回环上的 127.0.0.1 / 127.0.0.2 双地址验证：
 //   1) 收包能拿到「本包目的地址」；
-//   2) 用它作 ReplySource 回包时，对端看到的源地址必须等于请求目的地址。
+//   2) 用它作 ReplySource 回包时，对端看到的源地址必须等于请求目的地址；
+//   3) 钉源目标不可用时必须退回内核选源重发，保证包不丢。
 
 #include "aqua/net/udp/network_frame.h"
 #include "aqua/net/udp/udp_transport.h"
@@ -71,8 +72,9 @@ TEST(UdpReplySourceTest, ReplySourcePinsOutboundAddress)
 {
     // 用已配置的 127.0.0.1 作回包源（sendmsg+PKTINFO 路径）。
     // 真正的「源 != 内核偏好地址」需要两块已配置地址；Windows 回环默认只有
-    // 127.0.0.1（127.0.0.2 可路由但不可作源，WSAEADDRNOTAVAIL），故这里验证
-    // 钉源发送通路本身；多地址不等价由 PktinfoCapturesLocalDestination 覆盖读侧。
+    // 127.0.0.1（127.0.0.2 可路由但不可作源，WSASendMsg 对未配置源报
+    // WSAEINVAL），故这里验证钉源发送通路本身；多地址不等价由
+    // PktinfoCapturesLocalDestination 覆盖读侧。
     asio::io_context io;
     aqua::net::UdpTransport server(io);
     ASSERT_TRUE(server.bind("0.0.0.0", 0));
@@ -174,6 +176,65 @@ TEST(UdpReplySourceTest, EmptySourceStillDelivers)
         std::this_thread::sleep_for(20ms);
     }
     EXPECT_TRUE(arrived);
+
+    server.stop();
+    io.stop();
+    client_io.stop();
+}
+
+TEST(UdpReplySourceTest, InvalidPinnedSourceStillDelivers)
+{
+    // 钉源到不可用作源的地址（127.0.0.2 在 Windows 上作源时 WSASendMsg
+    // 返回 WSAEINVAL）时，必须退回内核选源再发一次——包不能丢
+    // （doc/network.md §7.4 的 pinned_send_fallback 契约）。
+    // Linux 上 127.0.0.2 可直接作源，钉源一次成功——两种平台都以
+    // 「包送达」收场，本测试只断言送达这一不变量。
+    asio::io_context io;
+    aqua::net::UdpTransport server(io);
+    ASSERT_TRUE(server.bind("0.0.0.0", 0));
+    const auto server_ep = server.local_endpoint();
+    aqua::test::IoThread thread(io);
+
+    std::promise<bool> replied;
+    auto replied_future = replied.get_future();
+    ASSERT_TRUE(server.start_receive([&](const asio::ip::udp::endpoint& sender,
+                                          std::span<const std::byte> data) {
+        (void)data;
+        const auto reply = make_payload(12, std::byte { 0x3C });
+        server.send_to(sender, reply,
+            aqua::net::ReplySource { asio::ip::make_address("127.0.0.2"), 0 });
+        replied.set_value(true);
+    }));
+
+    asio::io_context client_io;
+    asio::ip::udp::socket client(client_io, asio::ip::udp::v4());
+    const auto payload = make_payload(8);
+    client.send_to(asio::buffer(payload),
+        asio::ip::udp::endpoint(asio::ip::make_address("127.0.0.1"), server_ep.port()));
+    ASSERT_EQ(replied_future.wait_for(3s), std::future_status::ready);
+    EXPECT_TRUE(replied_future.get());
+
+    std::vector<std::byte> buf(64);
+    client.non_blocking(true);
+    asio::ip::udp::endpoint from;
+    bool arrived = false;
+    for (int i = 0; i < 50; ++i) {
+        asio::error_code ec;
+        const auto n = client.receive_from(asio::buffer(buf), from, 0, ec);
+        if (!ec && n > 0) {
+            arrived = true;
+            break;
+        }
+        std::this_thread::sleep_for(20ms);
+    }
+    if (!arrived) {
+        const auto st = server.stats();
+        FAIL() << "unusable pin source must fall back, datagram must not be lost"
+               << "; tx_packets=" << st.tx_packets << " tx_errors=" << st.tx_errors
+               << " tx_dropped=" << st.tx_dropped
+               << " tx_enqueue_failures=" << st.tx_enqueue_failures
+               << " from=" << (from.port() ? from.address().to_string() : std::string("-"));
+    }
 
     server.stop();
     io.stop();
