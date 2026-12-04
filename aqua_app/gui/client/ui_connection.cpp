@@ -395,33 +395,27 @@ void draw_connection_card(UiState& s)
             || s.phase == UiPhase::Connected);
     ImGui::BeginDisabled(locked);
 
-    // ---- 服务端地址 + 控制端口 + UDP 端口（标签一行、输入框一行）----
-    // 两行三列：第一行三个标签、第二行三个输入框；列宽 3:1:1.3 等距拉伸，
-    // IP 列最宽、端口列收窄。
+    // ---- 服务端地址 + 控制端口（标签一行、输入框一行）----
+    // 两行两列：第一行两个标签、第二行两个输入框；IP 列最宽、端口列收窄。
+    // 客户端名称与 UDP 端口覆盖已移入 设置→连接（2026-12-04）：主页只保留
+    // 每次连接要确认的两项；端口覆盖是 NAT 场景的一次性配置，不该常驻主页。
     // 为什么拆两行而不是"每格 标签+输入框"的单行：imgui 表格会把单元格里
     // 第一个 framed 控件（InputText，ItemSize 的 text_baseline = FramePadding.y）
     // 经 TableEndCell 传播成 RowTextBaseline（imgui_tables.cpp），后续单元格
     // 的 Text 标签（ItemSize 基线传 0，imgui_widgets.cpp TextEx）行高被垫高
-    // 一个 FramePadding.y，输入框随之低 5px——三列输入框因此不在一条水平线
+    // 一个 FramePadding.y，输入框随之低 5px——多列输入框因此不在一条水平线
     // 上（2026-10-16 截图实测：第一列比其余列高 4~5px，用户报"水平不对齐"）。
     // 拆行后每格都是行首 item，基线传播只影响行高、不影响 item 的绘制位置，
-    // 三列自然对齐（指标条表格本就是这结构，所以从不错位）。
-    if (ImGui::BeginTable("##addr", 3, ImGuiTableFlags_SizingStretchProp)) {
-        // 列宽比例 2.4 : 1 : 1.4（原 3 : 1 : 1.3）。双栏后卡片内宽从 564 降到 392，
-        // 按 3:1:1.3 分只剩 224/75/97——UDP 列的占位提示 "留空 = 跟随服务端"
-        // 被裁成 "留空 = 跟随 Se…"（2026-10-18 截图实测）。IP 列 224 对
-        // "192.168.1.10"（≈96px）本就富余，匀 20px 给 UDP 列即恢复完整提示。
+    // 两列自然对齐（指标条表格本就是这结构，所以从不错位）。
+    if (ImGui::BeginTable("##addr", 2, ImGuiTableFlags_SizingStretchProp)) {
         ImGui::TableSetupColumn("ip", ImGuiTableColumnFlags_WidthStretch, 2.4f);
         ImGui::TableSetupColumn("控制", ImGuiTableColumnFlags_WidthStretch, 1.0f);
-        ImGui::TableSetupColumn("udp", ImGuiTableColumnFlags_WidthStretch, 1.4f);
 
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
         ImGui::Text("服务端地址");
         ImGui::TableNextColumn();
         ImGui::Text("控制端口");
-        ImGui::TableNextColumn();
-        ImGui::Text("UDP 端口");
 
         ImGui::TableNextRow();
         ImGui::TableNextColumn();
@@ -443,41 +437,8 @@ void draw_connection_card(UiState& s)
             ImGui::SetTooltip("控制面（TCP）端口，要和服务端启动时一致，默认 50051。\n"
                               "连不上时先看这里，再看运行日志里的具体错误。");
         }
-        ImGui::TableNextColumn();
-        ImGui::SetNextItemWidth(-FLT_MIN);
-        // 占位提示从 "留空 = 跟随服务端" 缩成 "跟随服务端"：双栏后 UDP 列只有
-        // ~103px 可用，原提示 ≈145px 被裁成 "留空 = 跟随 Se…"（截图实测）。
-        // 完整规则挪进 tooltip，语义不丢。
-        if (ImGui::InputTextWithHint("##udp_port", "跟随服务端", s.udp_port, sizeof(s.udp_port),
-                ImGuiInputTextFlags_CharsDecimal)) {
-            s.action_error.clear();
-        }
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("留空表示采用服务端通告的 UDP 端口（CLI 的 --udp-port-override）。\n填写表示覆盖服务端通告的数据面端口（NAT / 端口映射时用）。");
-        }
 
         ImGui::EndTable();
-    }
-
-    // ---- 客户端名称（CLI 的 --client-name）----
-    // 服务端日志里用来识别"是哪台机器在播"；协议约束（非空、≤128 字节）由 core 的
-    // validate_client_identity 在发起连接时校验，这里只负责输入。输入框缓冲区长
-    // 129 = 上限 + 1，天然截到 128 字节。
-    // 标签与输入框**同行**：竖着排会多占一整行，把下半屏遥测面板压到装不下链路卡
-    // （760 高的窗口下实测过：链路卡只剩标题）。
-    ImGui::AlignTextToFramePadding();
-    ImGui::TextUnformatted("客户端名称");
-    ImGui::SameLine();
-    ImGui::SetNextItemWidth(-FLT_MIN);
-    if (ImGui::InputTextWithHint("##client_name", "aqua-client", s.client_name,
-            sizeof(s.client_name))) {
-        s.client_name_explicit = true;
-        s.action_error.clear();
-    }
-    if (ImGui::IsItemHovered()) {
-        ImGui::SetTooltip("服务端日志里显示本机的名字（CLI 的 --client-name）。\n"
-                          "默认取系统主机名，可改成任何便于分辨的名字；\n"
-                          "不能为空、最长 128 字节，改动于下次连接生效。");
     }
 
     // ---- 播放设备（index 0 表示 系统默认）----

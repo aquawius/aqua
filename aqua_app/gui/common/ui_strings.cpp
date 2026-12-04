@@ -207,6 +207,23 @@ std::string_view ui_text(UiStringId id) noexcept
         return "通配地址：接受所有网卡上的连接。";
     case UiStringId::AddressPickerEmpty:
         return "（未发现其他本机地址）";
+    case UiStringId::ConnectionIdentitySection:
+        return "身份与端口";
+    case UiStringId::ClientNameLabel:
+        return "客户端名称";
+    case UiStringId::ClientNameTooltip:
+        return "服务端日志里显示本机的名字（CLI 的 --client-name）。\n"
+               "默认取系统主机名，可改成任何便于分辨的名字；\n"
+               "不能为空、最长 128 字节，改动于下次连接生效。";
+    case UiStringId::UdpPortOverrideLabel:
+        return "UDP 端口覆盖";
+    case UiStringId::UdpPortOverridePlaceholder:
+        return "跟随服务端";
+    case UiStringId::UdpPortOverrideHint:
+        return "留空表示使用服务器通告的端口";
+    case UiStringId::UdpPortOverrideTooltip:
+        return "留空表示采用服务端通告的 UDP 端口（CLI 的 --udp-port-override）。\n"
+               "填写表示覆盖服务端通告的数据面端口（NAT / 端口映射时用）。";
     }
     return { };
 }

@@ -102,6 +102,13 @@ enum class UiStringId {
     AddressPickerDropdownTooltip,
     AddressPickerWildcardHint,
     AddressPickerEmpty,
+    ConnectionIdentitySection,
+    ClientNameLabel,
+    ClientNameTooltip,
+    UdpPortOverrideLabel,
+    UdpPortOverridePlaceholder,
+    UdpPortOverrideHint,
+    UdpPortOverrideTooltip,
 };
 
 [[nodiscard]] std::string_view ui_text(UiStringId id) noexcept;

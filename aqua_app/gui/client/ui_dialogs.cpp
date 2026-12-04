@@ -135,8 +135,9 @@ namespace {
     }
 
 // ---- 设置 → 连接 ----
-// 只放"连接行为"：断线自动重连与重连间隔。地址 / 设备 / 网络预设仍在主界面
-// 连接卡片上（那才是每次连接要确认的东西），这里不重复。
+// 放两类"连接级"配置：身份与端口覆盖（客户端名称 / UDP 端口覆盖，建连时固化）、
+// 连接行为（断线自动重连与重连间隔）。地址 / 设备 / 网络预设仍在主界面连接卡片上
+// （那才是每次连接要确认的东西），这里不重复。
 // 统计页只读 UiState，但设置框的 tab 表统一用 UiState& 签名，这里包一层。
     void draw_stats_tab_editable(UiState& s)
     {
@@ -145,6 +146,42 @@ namespace {
 
     void draw_connection_tab(UiState& s)
     {
+        ImGui::SeparatorText(ui_text(UiStringId::ConnectionIdentitySection).data());
+    // 客户端名称 + UDP 端口覆盖：都是**连接属性**（建连时固化），连接中置灰、
+    // 改动于下次连接生效——与高级页的播放参数同一语义（Android 的设置页同款）。
+        const bool locked = !s.demo
+            && (s.phase == UiPhase::Connecting || s.phase == UiPhase::Reconnecting
+                || s.phase == UiPhase::Connected);
+        ImGui::BeginDisabled(locked);
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(ui_text(UiStringId::ClientNameLabel).data());
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(220.0f);
+        if (ImGui::InputTextWithHint("##client_name", "aqua-client", s.client_name,
+                sizeof(s.client_name))) {
+            s.client_name_explicit = true;
+            s.action_error.clear();
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s", ui_text(UiStringId::ClientNameTooltip).data());
+        }
+
+        ImGui::AlignTextToFramePadding();
+        ImGui::TextUnformatted(ui_text(UiStringId::UdpPortOverrideLabel).data());
+        ImGui::SameLine();
+        ImGui::SetNextItemWidth(220.0f);
+        if (ImGui::InputTextWithHint("##udp_port",
+                ui_text(UiStringId::UdpPortOverridePlaceholder).data(), s.udp_port,
+                sizeof(s.udp_port), ImGuiInputTextFlags_CharsDecimal)) {
+            s.action_error.clear();
+        }
+        if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::SetTooltip("%s", ui_text(UiStringId::UdpPortOverrideTooltip).data());
+        }
+        ImGui::EndDisabled();
+    // 灰色常驻提示（Android supportingText 同款）：空值语义一眼可见，不靠 tooltip。
+        ImGui::TextDisabled("%s", ui_text(UiStringId::UdpPortOverrideHint).data());
+
         ImGui::SeparatorText("断线重连");
         ImGui::Checkbox("断线自动重连", &s.auto_reconnect);
         if (ImGui::IsItemHovered()) {
