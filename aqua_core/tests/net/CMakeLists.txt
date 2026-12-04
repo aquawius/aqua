@@ -16,6 +16,7 @@ set(AQUA_NET_TEST_SOURCES
         address/address_utils_test.cpp
         address/address_edge_cases_test.cpp
         address/ip_family_test.cpp
+        address/local_addresses_test.cpp
         udp/udp_loopback_test.cpp
         udp/udp_reply_source_test.cpp
         udp/udp_edge_cases_test.cpp

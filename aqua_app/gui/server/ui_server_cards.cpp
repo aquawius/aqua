@@ -1,6 +1,7 @@
 #include "ui_server_internal.h"
 
 #include "app_style.h"
+#include "ui_address_picker.h"
 #include "ui_format.h"
 #include "ui_layout.h"
 
@@ -332,13 +333,11 @@ namespace server_ui_detail {
             }
             ImGui::TableNextColumn();
             ImGui::BeginDisabled(!s.ipv4_enabled);
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::InputTextWithHint("##udp_v4", "0.0.0.0", s.ipv4, sizeof(s.ipv4));
+            // 绑定地址三件套：输入框 | 本机地址下拉 | 复制（共用组件）。
+            address_picker("##udp_v4", s.ipv4, sizeof(s.ipv4), false,
+                "控制面与 UDP 数据面的 IPv4 socket 都使用此绑定地址。\n"
+                "0.0.0.0 表示所有 IPv4 网卡。");
             ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip("控制面与 UDP 数据面的 IPv4 socket 都使用此绑定地址。\n"
-                                  "0.0.0.0 表示所有 IPv4 网卡。");
-            }
 
             ImGui::TableNextRow();
             ImGui::TableNextColumn();
@@ -349,13 +348,10 @@ namespace server_ui_detail {
             }
             ImGui::TableNextColumn();
             ImGui::BeginDisabled(!s.ipv6_enabled);
-            ImGui::SetNextItemWidth(-FLT_MIN);
-            ImGui::InputTextWithHint("##udp_v6", "::", s.ipv6, sizeof(s.ipv6));
+            address_picker("##udp_v6", s.ipv6, sizeof(s.ipv6), true,
+                "控制面与 UDP 数据面的 IPv6 socket 都使用此绑定地址。\n"
+                ":: 表示所有 IPv6 网卡。");
             ImGui::EndDisabled();
-            if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-                ImGui::SetTooltip("控制面与 UDP 数据面的 IPv6 socket 都使用此绑定地址。\n"
-                                  ":: 表示所有 IPv6 网卡。");
-            }
             ImGui::EndTable();
         }
 

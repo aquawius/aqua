@@ -97,6 +97,11 @@ enum class UiStringId {
     FatalImGuiBackend,
     FatalSdlInit,
     ServerLogEmptyHint,
+    AddressPickerCopy,
+    AddressPickerCopyTooltip,
+    AddressPickerDropdownTooltip,
+    AddressPickerWildcardHint,
+    AddressPickerEmpty,
 };
 
 [[nodiscard]] std::string_view ui_text(UiStringId id) noexcept;

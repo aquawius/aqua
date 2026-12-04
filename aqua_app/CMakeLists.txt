@@ -125,6 +125,7 @@ if (AQUA_BUILD_GUI)
     #   ui_about.cpp     两端共用的关于窗正文（产品名/版本/致谢/安全说明）
     #   ui_appearance.cpp 外观偏好公共件（主题/密度/圆角/帧率/字号 + 控件）
     #   ui_strings.cpp   桌面语义字符串目录（i18n 预处理的唯一 choke point）
+    #   ui_address_picker.cpp 绑定地址三件套（输入框 + 本机地址下拉 + 复制）
     #   ui_format.cpp    字节 / 时长 / 采样率 / 声道 / 等宽基线
     #   settings_io.cpp  key=value 读写 + 用户数据目录 + 原子替换
     #   app_frame_loop.cpp 帧率节流 / fps 滑窗 / 设置 debounce（两端主循环骨架）
@@ -140,6 +141,7 @@ if (AQUA_BUILD_GUI)
             gui/common/ui_format.cpp
             gui/common/ui_appearance.cpp
             gui/common/ui_log_panel.cpp
+            gui/common/ui_address_picker.cpp
             gui/common/ui_strings.cpp
     )
     target_include_directories(aqua_gui_common PUBLIC

@@ -152,12 +152,17 @@ add_library(aqua_core_foundation STATIC
         src/logger/logger.cpp
         src/net/address/address_utils.cpp
         src/net/address/ip_family.cpp
+        src/net/address/local_addresses.cpp
 )
 target_link_libraries(aqua_core_foundation PUBLIC
         aqua_core_foundation_headers
         asio::asio
         spdlog::spdlog
 )
+if (WIN32)
+    # local_addresses：GetAdaptersAddresses（iphlpapi）；ws2_32 供 SOCKET_ADDRESS。
+    target_link_libraries(aqua_core_foundation PRIVATE iphlpapi ws2_32)
+endif ()
 
 # ---- Media：编解码、块环、切分与重采样 ----
 add_library(aqua_core_media STATIC

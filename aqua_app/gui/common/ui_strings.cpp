@@ -197,6 +197,16 @@ std::string_view ui_text(UiStringId id) noexcept
         return "SDL 初始化失败：{}";
     case UiStringId::ServerLogEmptyHint:
         return "（暂无日志：服务端启动后这里会实时输出 core 的日志）";
+    case UiStringId::AddressPickerCopy:
+        return "复制";
+    case UiStringId::AddressPickerCopyTooltip:
+        return "复制地址到剪贴板。";
+    case UiStringId::AddressPickerDropdownTooltip:
+        return "从本机已配置的地址中选择绑定地址。";
+    case UiStringId::AddressPickerWildcardHint:
+        return "通配地址：接受所有网卡上的连接。";
+    case UiStringId::AddressPickerEmpty:
+        return "（未发现其他本机地址）";
     }
     return { };
 }
