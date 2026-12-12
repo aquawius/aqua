@@ -36,7 +36,7 @@ jobs:
 
       # runner 自带 CMake，但项目要求 4.2+；显式钉版本也让 vcpkg 的 ABI hash 保持稳定。
       - name: Install CMake + Ninja
-        uses: lukka/get-cmake@v4.5.0
+        uses: lukka/get-cmake@v4.5.1
         with:
           cmakeVersion: "4.4.5"
           ninjaVersion: "1.13.2"
@@ -176,7 +176,7 @@ jobs:
           Write-Host "Using NDK: $ndk"
 
       - name: Install CMake + Ninja
-        uses: lukka/get-cmake@v4.5.0
+        uses: lukka/get-cmake@v4.5.1
         with:
           cmakeVersion: "4.4.5"
           ninjaVersion: "1.13.2"
