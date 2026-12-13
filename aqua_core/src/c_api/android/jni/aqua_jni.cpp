@@ -460,12 +460,20 @@ jstring nativeGetLastError(JNIEnv* env, jobject, jlong handle)
     if (required <= 0) {
         return new_string_utf8(env, "");
     }
-    std::string text(static_cast<std::size_t>(required) + 1, '\0');
-    const int written = aqua_client_get_last_error(client, text.data(), required + 1);
-    if (written < 0) {
+    std::string text;
+    try {
+        text.assign(static_cast<std::size_t>(required) + 1, '\0');
+        const int written = aqua_client_get_last_error(client, text.data(), required + 1);
+        if (written < 0) {
+            return new_string_utf8(env, "");
+        }
+        text.resize(static_cast<std::size_t>(written));
+    } catch (...) {
+        // 异常不得越过 JNI 边界（Android 整进程崩）。这条路径是 UI 轮询的错误串，
+        // 低内存时正是最容易 OOM 的时候：丢一条错误文本可以接受，让轮询把进程带走
+        // 不行。返回空串 = "无错误"，调用方照常继续。
         return new_string_utf8(env, "");
     }
-    text.resize(static_cast<std::size_t>(written));
     return new_string_utf8(env, text.c_str());
 }
 
