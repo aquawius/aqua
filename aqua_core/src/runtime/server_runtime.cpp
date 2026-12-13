@@ -116,10 +116,12 @@ namespace {
     //   - bind 必须是**本族**字面量（v4 槽不收 v6/v4-mapped，反之亦然）；
     //   - v6 link-local 绑定必须带 zone id（否则内核 EINVAL，这里先给可读消息）。
     [[nodiscard]] std::optional<FamilyPlane> resolve_family_plane(
-        const char* bind_option, const std::string& bind_address, net::IpFamily family)
+        const char* bind_option, const std::string& bind_address, net::IpFamily family,
+        const char*& reject_reason)
     {
         const char* family_name = family == net::IpFamily::V4 ? "IPv4" : "IPv6";
         FamilyPlane plane;
+        reject_reason = nullptr;
 
         if (bind_address.empty()) {
             return plane;
@@ -131,15 +133,18 @@ namespace {
         } catch (const std::exception& e) {
             log_error_fmt("event=server.config_rejected reason=invalid_ip_literal option=\"{}\" address=\"{}\" err=\"{}\"",
                 aqua::log_quote(bind_option), aqua::log_quote(bind_address), aqua::log_quote(format_exception_message(e)));
+            reject_reason = "invalid_ip_literal";
             return std::nullopt;
         }
         if (!net::is_native_family(bind_addr, family)) {
             log_error_fmt("event=server.config_rejected reason=family_mismatch option=\"{}\" address=\"{}\" family={}",
                 aqua::log_quote(bind_option), aqua::log_quote(bind_address), family_name);
+            reject_reason = "family_mismatch";
             if (family == net::IpFamily::V4 && bind_addr.is_v6() && bind_addr.to_v6().is_v4_mapped()) {
                 // 语义上是 IPv4，但文本形态是 IPv6：原样交给套接字层会开出 AF_INET6 socket。
                 log_error_fmt("event=server.config_rejected reason=v4_mapped_ipv6 address=\"{}\"",
                     aqua::log_quote(bind_address));
+                reject_reason = "v4_mapped_ipv6";
             }
             return std::nullopt;
         }
@@ -148,6 +153,7 @@ namespace {
             // scope id 是逐主机本地的接口索引；缺了它内核无法判断该走哪块网卡。
             log_error_fmt("event=server.config_rejected reason=link_local_zone_missing option=\"{}\" address=\"{}\" zone_id_required_for=\"{}\"",
                 aqua::log_quote(bind_option), aqua::log_quote(bind_address), aqua::log_quote(bind_address));
+            reject_reason = "link_local_zone_missing";
             return std::nullopt;
         }
 
@@ -436,13 +442,19 @@ bool ServerRuntime::start_impl()
         return fail_start("配置被拒绝：udp_port_not_positive");
     }
     // 逐族绑定地址（控制面与数据面共用）：解析 + 族一致性校验 + link-local zone。
-    const auto v4_plane = resolve_family_plane("--bind-ipv4", config_.ipv4, net::IpFamily::V4);
+    // start_error_ 必须指向真正被拒的那个旋钮：原来两处都写 udp_port_not_positive
+    // （复制粘贴残留），GUI 与 C API 会把它直接显示给用户，于是用户去改端口。
+    const char* v4_reject = nullptr;
+    const auto v4_plane = resolve_family_plane(
+        "--bind-ipv4", config_.ipv4, net::IpFamily::V4, v4_reject);
     if (!v4_plane) {
-        return fail_start("配置被拒绝：udp_port_not_positive");
+        return fail_start(std::string("配置被拒绝：--bind-ipv4 ") + v4_reject);
     }
-    const auto v6_plane = resolve_family_plane("--bind-ipv6", config_.ipv6, net::IpFamily::V6);
+    const char* v6_reject = nullptr;
+    const auto v6_plane = resolve_family_plane(
+        "--bind-ipv6", config_.ipv6, net::IpFamily::V6, v6_reject);
     if (!v6_plane) {
-        return fail_start("配置被拒绝：udp_port_not_positive");
+        return fail_start(std::string("配置被拒绝：--bind-ipv6 ") + v6_reject);
     }
     if (!v4_plane->bind && !v6_plane->bind) {
         log_error("event=server.config_rejected reason=no_family_enabled");

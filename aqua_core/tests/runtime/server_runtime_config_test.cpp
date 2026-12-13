@@ -439,6 +439,40 @@ TEST(ServerRuntimeConfigTest, RejectsInvalidListenAddresses)
     expect_start_rejected(cfg);
 }
 
+// start_error_ 会被 GUI 与 C API 直接显示给用户，必须指向真正被拒的那个旋钮。
+// 这两处曾经都报 udp_port_not_positive（复制粘贴残留），用户会去改端口。
+TEST(ServerRuntimeConfigTest, BindRejectionNamesTheOptionThatWasRejected)
+{
+    const auto reject_reason = [](const aqua::runtime::ServerRuntimeConfig& cfg) {
+        asio::io_context io;
+        auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+        EXPECT_FALSE(runtime->start());
+        return runtime->last_start_error();
+    };
+
+    auto cfg = make_valid_config();
+    cfg.ipv4 = "not-an-ip";
+    auto why = reject_reason(cfg);
+    EXPECT_NE(why.find("--bind-ipv4"), std::string::npos) << why;
+    EXPECT_NE(why.find("invalid_ip_literal"), std::string::npos) << why;
+    EXPECT_EQ(why.find("udp_port_not_positive"), std::string::npos) << why;
+
+    cfg = make_valid_config();
+    cfg.ipv4.clear();
+    cfg.ipv6 = "not-an-ip";
+    why = reject_reason(cfg);
+    EXPECT_NE(why.find("--bind-ipv6"), std::string::npos) << why;
+    EXPECT_NE(why.find("invalid_ip_literal"), std::string::npos) << why;
+    EXPECT_EQ(why.find("udp_port_not_positive"), std::string::npos) << why;
+
+    // 槽与族不符：v4 槽里塞 v6。
+    cfg = make_valid_config();
+    cfg.ipv4 = "::1";
+    why = reject_reason(cfg);
+    EXPECT_NE(why.find("--bind-ipv4"), std::string::npos) << why;
+    EXPECT_NE(why.find("family_mismatch"), std::string::npos) << why;
+}
+
 TEST(ServerRuntimeConfigTest, RejectsZoneLessLinkLocalIpv6)
 {
     // link-local 必须带自己的 zone：缺了内核不知道走哪块网卡。
