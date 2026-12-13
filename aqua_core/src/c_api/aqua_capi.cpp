@@ -138,8 +138,11 @@ struct aqua_client {
     asio::io_context ioc;
     aqua::runtime::ClientRuntimeConfig config;
     std::unique_ptr<aqua::runtime::ClientRuntime> runtime;
-    // start 失败原因：只由调用 start 的控制线程写；该线程在 start 返回后读取。
-    // 不纳入通用查询 API 的线程安全承诺，也不接受其它线程并发读取。
+    // start 失败原因：由调用 start 的控制线程写，但**可以被任意线程读**——
+    // nativeGetLastError / aqua_client_get_last_error 是 App 失败后刷新 UI 的
+    // 自然调用点，JNI 从主线程轮询完全没有约束。std::string 的赋值可能重新分配，
+    // 与并发读构成 UB，所以读写都走 diagnostics_cache_mutex（只在失败路径与
+    // 查询路径取锁，不在热路径），并对外只暴露拷贝。
     std::string start_error;
     // 五个 JNI 分组是五次独立调用；缓存同一拍快照，避免 age 窗口被第一组
     // 消费后其余组读到 0（ledger 的 store/decode 会因此永远为 0）。
@@ -154,6 +157,26 @@ struct aqua_client {
     explicit aqua_client(aqua::runtime::ClientRuntimeConfig cfg)
         : config(std::move(cfg))
     {
+    }
+
+    void set_start_error(std::string text) noexcept
+    {
+        try {
+            std::lock_guard lock(diagnostics_cache_mutex);
+            start_error = std::move(text);
+        } catch (...) {
+            // 锁不可用（理论上不可达）：放弃写入，失败原因仍留在运行日志里。
+        }
+    }
+
+    [[nodiscard]] std::string start_error_snapshot() const noexcept
+    {
+        try {
+            std::lock_guard lock(diagnostics_cache_mutex);
+            return start_error;
+        } catch (...) {
+            return { };
+        }
     }
 
     void io_main()
@@ -210,9 +233,9 @@ struct aqua_client {
     // noexcept：C 边界不能再次抛出；每一步都尽力执行，单个 join 失败不跳过另一个。
     void unwind_failed_start(std::string_view fallback_error) noexcept
     {
-        if (start_error.empty() && !fallback_error.empty()) {
+        if (start_error_snapshot().empty() && !fallback_error.empty()) {
             try {
-                start_error.assign(fallback_error);
+                set_start_error(std::string(fallback_error));
             } catch (...) {
                 // OOM 时仍继续回收线程；last_error 可能为空，但不得因此泄漏线程。
             }
@@ -338,7 +361,7 @@ int aqua_client_start(aqua_client_t* client) noexcept
             std::lock_guard lock(client->diagnostics_cache_mutex);
             client->diagnostics_cache.reset();
         }
-        client->start_error.clear();
+        client->set_start_error({ });
         std::optional<std::string> validation_error
             = aqua::runtime::validate_client_endpoint(client->config);
         if (!validation_error) {
@@ -348,9 +371,9 @@ int aqua_client_start(aqua_client_t* client) noexcept
             validation_error = aqua::runtime::validate_client_playout_config(client->config);
         }
         if (validation_error) {
-            client->start_error = *validation_error;
+            client->set_start_error(*validation_error);
             aqua::log_error_fmt("event=capi.config_rejected reason=validation err=\"{}\"",
-                aqua::log_quote(client->start_error));
+                aqua::log_quote(*validation_error));
             // 与 runtime 内部失败路径一致：失败的句柄落到 Stopped，只能 destroy 重建。
             client->unwind_failed_start(std::string_view { });
             return AQUA_ERR_START_FAILED;
@@ -359,7 +382,7 @@ int aqua_client_start(aqua_client_t* client) noexcept
         if (!client->runtime->start()) {
             // runtime 已把配置、控制面、握手或播放管线失败的原因写成可读文本；
             // C API 原样带回，JNI/App 不再只能看到“start failed”。
-            client->start_error = client->runtime->last_start_error();
+            client->set_start_error(client->runtime->last_start_error());
             aqua::log_debug("event=capi.start_failed reason=runtime_start");
             client->unwind_failed_start("runtime start failed");
             return AQUA_ERR_START_FAILED;
@@ -481,7 +504,10 @@ int aqua_client_get_last_error(const aqua_client_t* client, char* out, int out_s
     if (!aqua_client_handle_valid(client) || out == nullptr || out_size <= 0) {
         return -1;
     }
-    std::string_view text = client->start_error;
+    // 先在锁内拿一份拷贝：这个函数是 public 查询 API，JNI 会在任意线程轮询，
+    // 直接对 start_error 取 string_view 会与 start 线程的赋值竞争。
+    const std::string start_error = client->start_error_snapshot();
+    std::string_view text = start_error;
     if (text.empty() && client->runtime != nullptr) {
         text = client->runtime->last_terminal_error();
     }
@@ -861,4 +887,3 @@ void aqua_client_notify_devices_changed(aqua_client_t* client,
         // 异常不得越过 C 边界（Android 整进程崩）：丢弃本批快照即可。
     }
 }
-
