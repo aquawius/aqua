@@ -11,6 +11,28 @@
 
 namespace aqua::runtime {
 
+namespace {
+
+    // 本文件的快照函数声明了 noexcept，但内部会打诊断日志（std::format + spdlog 会
+    // 分配）。在 noexcept 里抛出就是 std::terminate——"查诊断把进程查死"是绝不能
+    // 接受的失败模式。这里就地兜住：宁可少打一行诊断，也不让日志把调用方带走。
+    template <typename Fn>
+    void log_within_noexcept(Fn&& fn) noexcept
+    {
+        try {
+            fn();
+        } catch (...) {
+            // 诊断日志失败不影响快照内容本身，静默降级。
+        }
+    }
+
+    // 已知残余：requested_device_id / stream.device_id 的字符串拷贝仍然可能 terminate，
+    // 但抛出点在 PlaybackManager 自己的 noexcept 按值访问器里（preferred_or_active_device /
+    // stream_info），调用点外层兜不住。要收口得改这两个访问器的签名并连带两个后端，
+    // 属于 known_issues.md §3 #13 接受的"OOM 打穿 noexcept"一类，不在本文件处理。
+
+} // namespace
+
 aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_snapshot() const noexcept
 {
     // playback_ 的读取必须在 lifecycle_mutex_ 内：它与 destroy()/stop() 并发时
@@ -186,9 +208,11 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             const auto suppressed = playout_controller_->reanchor_suppressed();
             const auto dropped = playout_controller_->dropped_reanchor_requests();
             if (suppressed != last_reanchor_suppressed_ || dropped != last_reanchor_dropped_) {
-                log_debug_fmt("event=client.reanchor_requests suppressed={} suppressed_added={} dropped={} dropped_added={}",
-                    suppressed, suppressed - last_reanchor_suppressed_, dropped,
-                    dropped - last_reanchor_dropped_);
+                log_within_noexcept([&] {
+                    log_debug_fmt("event=client.reanchor_requests suppressed={} suppressed_added={} dropped={} dropped_added={}",
+                        suppressed, suppressed - last_reanchor_suppressed_, dropped,
+                        dropped - last_reanchor_dropped_);
+                });
                 last_reanchor_suppressed_ = suppressed;
                 last_reanchor_dropped_ = dropped;
             }
@@ -242,11 +266,13 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             start_skip_logged_ = true;
             // tgt= 是**开播时实际生效**的动态 T（不是策略初始值）；gen= 是它的代次
             // （可能为 0/初始——尚未发生过实际变更）。init_tgt= 仍保留策略初始目标。
-            log_info_fmt("event=client.playout_start play_slot={} skipped_slots={} skipped_ms={:.1f} init_target_slots={} target_slots={} target_generation={}",
-                playout_controller_->play_sequence(), playout_controller_->start_skip_slots(),
-                static_cast<double>(playout_controller_->start_skip_slots()) * packet_ms,
-                playout_controller_->policy().config().initial_target_slots(packet_ms),
-                playout_controller_->target_slots(), playout_controller_->target_generation());
+            log_within_noexcept([&] {
+                log_info_fmt("event=client.playout_start play_slot={} skipped_slots={} skipped_ms={:.1f} init_target_slots={} target_slots={} target_generation={}",
+                    playout_controller_->play_sequence(), playout_controller_->start_skip_slots(),
+                    static_cast<double>(playout_controller_->start_skip_slots()) * packet_ms,
+                    playout_controller_->policy().config().initial_target_slots(packet_ms),
+                    playout_controller_->target_slots(), playout_controller_->target_generation());
+            });
         }
         // lead 趋势：锚定后先预热 10 s（启动段从 0 爬到 target，不是漂移）。
         if (playout_controller_->seeded()) {
@@ -350,8 +376,14 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
         ne.udp_family = static_cast<std::int32_t>(connect_result_.udp_family);
         ne.learned_peer_endpoint.clear();
         if (const auto learned = learned_peer_endpoint()) {
-            ne.learned_peer_endpoint = learned->address().to_string() + ":"
-                + std::to_string(learned->port());
+            // 拼接会分配（asio to_string、std::to_string、两次 operator+），与上面两处
+            // 日志同属"noexcept 边界内的分配"。失败时字段保持已清空的空串：少一个
+            // 字符串字段可以接受，快照把进程带走不行。
+            try {
+                ne.learned_peer_endpoint = learned->address().to_string() + ":"
+                    + std::to_string(learned->port());
+            } catch (...) {
+            }
         }
 
         auto& rf = snapshot.remote;

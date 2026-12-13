@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdint>
 #include <mutex>
+#include <string>
 #include <thread>
 #include <unordered_set>
 #include <vector>
@@ -113,6 +114,36 @@ TEST(SessionManagerTest, ExpiredSessionsAreRemovedAtomically)
     // 调用方必须能拿到 stream_id：reaper 靠它释放流表引用，否则流会永久泄漏。
     EXPECT_EQ(removed.front().stream_id, 0x55u);
     EXPECT_EQ(manager.session_count(), 0u);
+}
+
+TEST(SessionManagerTest, ExpiredSessionsCarryEveryFieldTheReaperNeeds)
+{
+    // remove_expired_sessions 为了"改表之后不再抛"把条目 move 进结果（SessionInfo 带
+    // std::string，拷贝会分配）。移动不能丢字段：reaper 只靠返回值替每个摘掉的 session
+    // 释放流槽，name 则是控制面展示用的唯一来源。
+    SessionManager manager;
+    constexpr int kCount = 4;
+    std::vector<SessionManager::session_id_t> ids;
+    for (int i = 0; i < kCount; ++i) {
+        const auto id = manager.create_session(
+            net::IpFamily::Unknown, "client-" + std::to_string(i));
+        ASSERT_TRUE(id.has_value());
+        ASSERT_TRUE(manager.set_session_stream(*id, 0xA0u + static_cast<std::uint32_t>(i)));
+        ids.push_back(*id);
+    }
+
+    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    const auto removed = manager.remove_expired_sessions(std::chrono::milliseconds(0));
+    ASSERT_EQ(removed.size(), static_cast<std::size_t>(kCount));
+    EXPECT_EQ(manager.session_count(), 0u);
+
+    for (const auto& entry : removed) {
+        const auto found = std::find(ids.begin(), ids.end(), entry.session_id);
+        ASSERT_NE(found, ids.end());
+        const auto index = static_cast<std::uint32_t>(found - ids.begin());
+        EXPECT_EQ(entry.name, "client-" + std::to_string(index));
+        EXPECT_EQ(entry.stream_id, 0xA0u + index);
+    }
 }
 
 TEST(SessionManagerTest, TouchRefreshesLivenessOnly)

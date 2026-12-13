@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <random>
 #include <string>
+#include <type_traits>
 #include <utility>
 
 namespace aqua::session {
@@ -233,18 +234,46 @@ bool SessionManager::touch_session_liveness(session_id_t id)
     return true;
 }
 
+// remove_expired_sessions 靠"改表后无抛"把流槽交还给 reap tick（见函数体注释）。
+// 给 SessionInfo 加一个会抛的成员就会悄悄破坏它，所以在编译期钉住。
+static_assert(std::is_nothrow_move_constructible_v<SessionManager::SessionInfo>,
+    "SessionInfo must stay nothrow-move-constructible: remove_expired_sessions moves it "
+    "after the session table has already been mutated");
+static_assert(std::is_nothrow_move_assignable_v<SessionManager::SessionInfo>,
+    "SessionInfo must stay nothrow-move-assignable: remove_expired_sessions sorts the "
+    "result after the session table has already been mutated");
+
 std::vector<SessionManager::SessionInfo> SessionManager::remove_expired_sessions(
     std::chrono::milliseconds timeout)
 {
     std::unique_lock lock(mutex_);
-    std::vector<SessionInfo> removed;
     const auto now = std::chrono::steady_clock::now();
+    // 改表之后**不得再抛**：reap tick 靠返回值里的 stream_id 替每个摘掉的 session
+    // leave 流槽，抛出会把已 erase 的 session 连同它们的流引用一起丢掉——流槽永久
+    // 泄漏，max_streams 用尽后新配置全被拒，而服务端看起来仍然健康。
+    //
+    // 因此唯一的堆分配（removed 的容量）必须落在第一次 erase **之前**：先只读数一遍
+    // 要摘多少条，reserve 到那个量；循环里再 push_back 就不会重分配。常见情况（没有
+    // 过期 session）不分配，行为与分配前一致。
+    std::size_t expired_count = 0;
+    for (const auto& [id, info] : sessions_) {
+        if (now - info.last_seen > timeout) {
+            ++expired_count;
+        }
+    }
+    std::vector<SessionInfo> removed;
+    if (expired_count != 0) {
+        removed.reserve(expired_count);
+    }
     bool any_connected_removed = false;
     for (auto it = sessions_.begin(); it != sessions_.end();) {
         if (now - it->second.last_seen > timeout) {
             any_connected_removed = any_connected_removed
                 || it->second.state == SessionState::Connected;
-            removed.push_back(it->second);
+            // move 而非 copy：SessionInfo 带 std::string，拷贝会分配、可能抛；移动构造
+            // 是 noexcept（下面 static_assert 钉住），配合预留容量让这一步真正无抛。
+            // 移动后的残值随 erase 一起销毁，不再被读。
+            removed.push_back(std::move(it->second));
             it = sessions_.erase(it);
             removed_.fetch_add(1, std::memory_order_relaxed);
             expired_.fetch_add(1, std::memory_order_relaxed);
@@ -258,11 +287,17 @@ std::vector<SessionManager::SessionInfo> SessionManager::remove_expired_sessions
         republish_connected_locked();
     }
     lock.unlock();
-    if (!removed.empty()) {
-        log_debug_fmt("event=session.expired removed={}", removed.size());
-    } else {
-        log_trace("event=session.expired removed=0");
+    // 表已改、removed 已完整：此后任何抛出都会把返回值整个丢掉。日志格式化会分配，
+    // 就地兜住（丢一行日志不影响调用方拿到的 session 列表）。
+    try {
+        if (!removed.empty()) {
+            log_debug_fmt("event=session.expired removed={}", removed.size());
+        } else {
+            log_trace("event=session.expired removed=0");
+        }
+    } catch (...) {
     }
+    // 不需要兜：SessionInfo 的移动赋值与 session_id 比较都是 noexcept。
     std::ranges::sort(removed, { }, &SessionInfo::session_id);
     return removed;
 }

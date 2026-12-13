@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <exception>
 #include <format>
 #include <memory>
 #include <string>
@@ -139,16 +140,28 @@ void ServerRuntime::schedule_reap(const std::shared_ptr<ReapState>& reap,
             if (state != RuntimeState::Running && state != RuntimeState::Degraded) {
                 return;
             }
-            self->check_udp_receive_health(*reap, interval);
-            // 超时 session 必须连同它的流引用一起释放：只删 session 不 leave 流，
-            // 每次客户端消失都会永久占掉一个流槽（max_streams 用尽后新配置全部被拒）。
-            const auto expired = self->sessions_->remove_expired_sessions(timeout);
-            if (self->stream_table_) {
-                for (const auto& info : expired) {
-                    if (info.stream_id != 0) {
-                        (void)self->stream_table_->leave(info.stream_id);
+            // 生效段整体包异常边界：`remove_expired_sessions()` 的 vector 分配与日志
+            // 都可能抛。异常一旦穿出 asio handler，宿主 run() 不捕获就是 terminate；
+            // 即便被捕获，不续排会让**会话回收永久停摆**（session 不删、流槽不还，
+            // max_streams 用尽后新配置全被拒，表现为"能连上但永远没声音"）。
+            // 因此续排放在任何异常路径之后。
+            try {
+                self->check_udp_receive_health(*reap, interval);
+                // 超时 session 必须连同它的流引用一起释放：只删 session 不 leave 流，
+                // 每次客户端消失都会永久占掉一个流槽（max_streams 用尽后新配置全部被拒）。
+                const auto expired = self->sessions_->remove_expired_sessions(timeout);
+                if (self->stream_table_) {
+                    for (const auto& info : expired) {
+                        if (info.stream_id != 0) {
+                            (void)self->stream_table_->leave(info.stream_id);
+                        }
                     }
                 }
+            } catch (const std::exception& e) {
+                log_warn_fmt("event=server.reap_failed err=\"{}\"",
+                    aqua::log_quote(format_exception_message(e)));
+            } catch (...) {
+                log_warn("event=server.reap_failed err=unknown_exception");
             }
             schedule_reap(reap, weak_self, interval, timeout);
         }));
