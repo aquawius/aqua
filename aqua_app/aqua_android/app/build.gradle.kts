@@ -35,6 +35,23 @@ val keystoreProperties = Properties().apply {
     if (f.exists()) f.inputStream().use { load(it) }
 }
 val hasReleaseKeystore = keystoreProperties.isNotEmpty()
+// 半配置（文件存在但缺键）必须在**配置期显式失败**：否则下面的 `as String`
+// 会在 null 上抛 ClassCastException，报错完全不可读；更糟的是这种文件会被当成
+// "有正式签名"走进 release 分支（签名配置里全是 null）。
+if (hasReleaseKeystore) {
+    val required = listOf("storeFile", "storePassword", "keyAlias", "keyPassword")
+    val missing = required.filter { keystoreProperties.getProperty(it).isNullOrBlank() }
+    if (missing.isNotEmpty()) {
+        error(
+            "keystore.properties 缺少必需项: ${missing.joinToString()}；" +
+                "需要 storeFile/storePassword/keyAlias/keyPassword 四项。删除该文件可回退 debug 签名。",
+        )
+    }
+    val storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+    if (!storeFile.isFile) {
+        error("keystore.properties 的 storeFile 不存在: ${storeFile.absolutePath}")
+    }
+}
 
 android {
     namespace = "com.aquawius.aqua"
@@ -61,10 +78,11 @@ android {
     signingConfigs {
         if (hasReleaseKeystore) {
             create("release") {
-                storeFile = rootProject.file(keystoreProperties["storeFile"] as String)
-                storePassword = keystoreProperties["storePassword"] as String
-                keyAlias = keystoreProperties["keyAlias"] as String
-                keyPassword = keystoreProperties["keyPassword"] as String
+                // 四项在上面的配置期校验里已确认非空且 storeFile 存在。
+                storeFile = rootProject.file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
             }
         }
     }

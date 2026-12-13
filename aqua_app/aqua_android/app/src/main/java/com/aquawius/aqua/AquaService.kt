@@ -397,6 +397,12 @@ class AquaService : Service() {
         )
 
     override fun onDestroy() {
+        // 服务被销毁（系统回收 FGS / 任务被划掉 / 非 Activity 路径 stopService）而
+        // 进程仍存活时，native 会话不会自己消失：没有它，音频会继续渲染，而
+        // 电源锁、音频焦点、通知和前台服务保护都已经撤掉——用户表现为"划掉 App
+        // 仍在放声、且没有任何入口能停止"。disconnect() 本身非阻塞（submit 到
+        // lifecycleExecutor），可以安全地在这里调用。
+        controller?.disconnect()
         powerLocks.releaseAll()
         updateAudioFocus(running = false)
         stopForeground(STOP_FOREGROUND_REMOVE)
