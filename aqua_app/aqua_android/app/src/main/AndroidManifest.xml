@@ -2,7 +2,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:tools="http://schemas.android.com/tools">
 
-    <!-- 自有 TCP 控制面（v3 二进制协议）+ UDP 音频数据面均需联网 -->
+    <!-- 自有 TCP 控制面（v1 二进制协议）+ UDP 音频数据面均需联网 -->
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- 播放期间 CPU 保持唤醒（熄屏不断流） -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />

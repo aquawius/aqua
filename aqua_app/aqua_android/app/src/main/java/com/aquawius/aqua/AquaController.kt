@@ -312,6 +312,23 @@ class AquaController(
             appendLog("连接失败: $lastError")
             return
         }
+        val ip = serverIp.trim()
+        if (ip.isEmpty()) {
+            // 与端口同口径：不静默回退到默认地址。原来这里 ifBlank 成 192.168.1.100，
+            // 用户清空输入框后会在毫不知情的情况下连到那台机器（而且空串会被存回
+            // SharedPreferences，下次启动输入框还是空的）。
+            connectAttempted = true
+            hasEverPlayed = false
+            userDisconnected = false
+            reconnectAllowed = false
+            connecting = false
+            reconnecting = false
+            stopping = false
+            state = AquaRuntimeState.STOPPED
+            lastError = "服务器地址为空（需要填写 IP）"
+            appendLog("连接失败: $lastError")
+            return
+        }
         // 先清掉上一次的瞬时提示，再触发 onConnectRequested；这样前台服务启动
         // 失败时 reportExternalNotice() 写入的提示不会被后面的初始化覆盖。
         noticeState.clear()
@@ -319,7 +336,7 @@ class AquaController(
         onConnectRequested?.invoke()
 
         val snapshot = AquaNativeConfig(
-            serverIp = serverIp.trim().ifBlank { SettingsStore.DEFAULT_SERVER_IP },
+            serverIp = ip,
             serverPort = port,
             clientName = clientName.trim().ifBlank { "aqua_android" },
             udpPortOverride = udpPortOverride.trim().toIntOrNull()
