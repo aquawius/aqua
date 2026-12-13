@@ -143,6 +143,23 @@ if (AQUA_BUILD_GUI)
     endif ()
     aqua_discover_tests(aqua_gui_client_settings_tests)
 
+    # 会话自动重连策略是纯函数（不依赖 asio/SDL/ImGui），host 上直接单测：
+    # client_session.cpp 整文件没有测试宿主，而"退避序列 / 重连耗尽 / 健康会话
+    # 才清零"这三条规则各对应过一次真实事故，先把可纯化的部分钉住。
+    add_executable(aqua_gui_session_policy_tests
+            session_retry_policy_test.cpp
+    )
+    target_link_libraries(aqua_gui_session_policy_tests PRIVATE
+            GTest::gtest_main
+    )
+    target_include_directories(aqua_gui_session_policy_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../gui/client
+    )
+    if (MSVC)
+        target_compile_definitions(aqua_gui_session_policy_tests PRIVATE _CRT_SECURE_NO_WARNINGS)
+    endif ()
+    aqua_discover_tests(aqua_gui_session_policy_tests)
+
     add_executable(aqua_gui_settings_tests
             gui_settings_io_test.cpp
             ${CMAKE_CURRENT_SOURCE_DIR}/../gui/server/server_settings.cpp

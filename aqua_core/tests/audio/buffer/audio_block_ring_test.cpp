@@ -89,19 +89,29 @@ TEST(AudioBlockRingTest, SkipAdvancesMediaClockNotSampleIndex)
     EXPECT_EQ(ring.total_skipped_frames(), 720u);
 }
 
-// 跳变历史裁剪到 kMaxSkipHistory 后，媒体时钟仍须 = 样本下标 + 全部累计跳变
-// （base_offset_ 兜底被裁掉部分的累计）。
+// 跳变历史被裁剪后，媒体时钟仍须 = 样本下标 + 全部累计跳变
+// （base_cum 兜底被折叠掉那部分事件的累计）。
+//
+// 裁剪口径：`skip()` 折叠的是"已落到 PCM 可读窗口之前"的事件
+// （`readable_floor = at - capacity_frames_`，见 audio_block_ring.cpp），
+// 历史环的**存储**容量是 `next_power_of_two(capacity_frames + 1)`。
+// 所以 4096 帧环大约在 4096 次跳变之后开始折叠；旧版本只跑 1100 次，
+// 名字叫 Pruned 却从未进入裁剪路径。这里跑 8300 次，确保 base_cum/base_at
+// 的兜底被真正执行。
 TEST(AudioBlockRingTest, PrunedHistoryStillServesMediaClock)
 {
-    AudioBlockRing ring(kBytesPerFrame, /*capacity_frames=*/4096);
-    // 1100 次"写 1 帧 + 跳 1 帧"，超过 kMaxSkipHistory(1024) 触发裁剪。
-    // 第 i 次（i 从 1 起）：written=i，skip 落在 at=i、累计=i。
-    for (int i = 0; i < 1100; ++i) {
+    constexpr int kFrames = 4096;
+    constexpr int kSkips = 8300;
+    AudioBlockRing ring(kBytesPerFrame, /*capacity_frames=*/kFrames);
+    // 第 i 次（i 从 1 起）：write 使 written=i，skip 落在 at=i、累计=i。
+    for (int i = 0; i < kSkips; ++i) {
         ring.write(make_frames(static_cast<std::uint64_t>(i), 1));
         ring.skip(1);
     }
-    EXPECT_EQ(ring.total_skipped_frames(), 1100u);
-    EXPECT_EQ(ring.media_frame_at(1100).value(), 2200u) << "裁剪后媒体时钟仍 = 样本 + 全部累计";
+    EXPECT_EQ(ring.total_skipped_frames(), static_cast<std::uint64_t>(kSkips));
+    EXPECT_EQ(ring.media_frame_at(static_cast<std::uint64_t>(kSkips)).value(),
+        static_cast<std::uint64_t>(kSkips) * 2)
+        << "裁剪后媒体时钟仍 = 样本 + 全部累计";
 }
 
 // 回归：长时间静默发生在当前样本下标之后，早于所有 skip 的残帧不能被

@@ -1,6 +1,7 @@
 #include "client_session.h"
 
 #include "log_buffer.h"
+#include "session_retry_policy.h"
 #include "ui_format.h"
 
 #include <aqua/logger/logger.h>
@@ -22,26 +23,6 @@ namespace aqua::gui {
 namespace {
 
     using namespace std::chrono_literals;
-
-// 自动重连的**基础**等待时长由 SessionConfig::reconnect_delay_s 决定（设置 →
-// 连接，1–10 秒，默认 3 秒——与 Android 侧同口径）；实际等待按次数指数退避。
-    constexpr int kMaxReconnectAttempts = 20; // 超过就停在 Failed，不再无限重试
-// 会话跑够这么久才算"健康"：断开时把重连计数清零。
-// **不能一连上就清零**：服务端在连上 1 秒后崩掉会变成"每次都从第 1 次退避重来"，
-// 退避不递增（连打 20 次也不给它 4 分钟的机会）；反过来完全不清零，则是
-// "二十次各自健康的会话之后，第 21 次断开就永久放弃重连"——两种情况都错。
-    constexpr auto kStableSessionDuration = std::chrono::seconds(10);
-    constexpr int kMaxReconnectDelaySeconds = 15; // 退避上限
-
-// 第 attempt 次（从 1 开始）重连前要等多久：base、2×base、4×base… 封顶 15 s。
-    int reconnect_backoff_seconds(int base_s, int attempt)
-    {
-        int delay = std::max(1, base_s);
-        for (int i = 1; i < attempt && delay < kMaxReconnectDelaySeconds; ++i) {
-            delay *= 2;
-        }
-        return std::min(delay, kMaxReconnectDelaySeconds);
-    }
 
 // 诊断快照 + poll_control 周期（与 CLI 的 RUNTIME_CONTROL_POLL_INTERVAL 一致）。
     constexpr auto kControlTick = aqua::runtime::RUNTIME_CONTROL_POLL_INTERVAL;
@@ -692,9 +673,9 @@ void ClientSession::worker_main(const SessionConfig& config)
         // 少了这一步：reconnect_attempt 只会单调递增——二十次**各自都成功**的会话
         // 之后，第 21 次断开会被误判成"20 次重连均失败"并永久放弃；而且
         // `reconnect_attempt == 0`（首次连接失败不重试）这条分支从此再不可达。
-            if (std::chrono::steady_clock::now() - session_started >= kStableSessionDuration) {
-                reconnect_attempt = 0;
-            }
+            reconnect_attempt = reconnect_attempt_after_disconnect(reconnect_attempt,
+                std::chrono::duration_cast<std::chrono::milliseconds>(
+                    std::chrono::steady_clock::now() - session_started));
 
             if (stop_requested_.load(std::memory_order_acquire)) {
                 publish_terminal(UiPhase::Idle, "已断开");
