@@ -65,15 +65,31 @@ public:
 
     void send(std::vector<std::byte> wire)
     {
+        bool close_after = false;
         if (wire.empty()) {
-            read_header();
-            return;
+            // 编码失败（detail 超 kMaxDetailBytes / server_can 超 kMaxServerCanEntries）。
+            // 不能静默重新挂读：客户端在等回复，服务端却在等下一帧，"严格交替"被打破，
+            // 客户端只会等到 deadline 报 IoFailed，而服务端继续读一条已经错位的流。
+            // 回一个短固定 detail 的 Error 再断开——这个 detail 一定编得出来。
+            ErrorMessage error;
+            error.status = StatusCode::Internal;
+            error.detail = "response too large";
+            wire = encode_message(error);
+            close_after = true;
+            if (wire.empty()) {
+                close();
+                return;
+            }
         }
         auto self = shared_from_this();
         auto buffer = std::make_shared<std::vector<std::byte>>(std::move(wire));
         asio::async_write(socket_, asio::buffer(buffer->data(), buffer->size()),
-            [self, buffer](std::error_code ec, std::size_t) {
+            [self, buffer, close_after](std::error_code ec, std::size_t) {
                 if (ec) {
+                    self->close();
+                    return;
+                }
+                if (close_after) {
                     self->close();
                     return;
                 }
@@ -150,7 +166,7 @@ private:
                     self->arm_watchdog(self->owner_.config_.idle_timeout, false);
                 }
                 if (header->body_len == 0) {
-                    self->owner_.handle_frame(self, header->type, { });
+                    self->dispatch_frame(header->type, { });
                     return;
                 }
                 self->read_body(header->type, header->body_len);
@@ -166,9 +182,26 @@ private:
                     self->close();
                     return;
                 }
-                self->owner_.handle_frame(self, type,
+                self->dispatch_frame(type,
                     std::span<const std::byte>(self->body_.data(), transferred));
             });
+    }
+
+    // handle_frame 是完成回调里唯一跑用户代码的地方，而它分配（std::format、
+    // ack.detail 的 std::string 赋值、create_session 的 name 拷贝、encode_message 的
+    // vector）。逃出回调的异常会被 asio 抛给 io_context::run() 的调用方——那是
+    // control_thread_ 的 jthread 函数体，逃出去就是 std::terminate，整个服务端进程
+    // 消失、所有客户端同时断连。一条连接出错只该关掉这一条。
+    void dispatch_frame(MessageType type, std::span<const std::byte> body) noexcept
+    {
+        try {
+            owner_.handle_frame(shared_from_this(), type, body);
+        } catch (...) {
+            // 只打字面量（与 arm_watchdog 的兜底同口径）：丢一条日志可以接受，
+            // 在 OOM 现场再格式化一次把进程带走不行。
+            log_error("event=control.frame_handler_failed");
+            close();
+        }
     }
 
     asio::ip::tcp::socket socket_;
@@ -724,7 +757,14 @@ void ControlServer::run()
     if (!started_.load(std::memory_order_acquire)) {
         return;
     }
-    ioc_.run();
+    try {
+        ioc_.run();
+    } catch (...) {
+        // 最后一道闸。dispatch_frame 已经把帧处理兜住了，走到这里只可能是 asio 自身
+        // 或尚未覆盖的回调抛出。控制面就此停摆（客户端连不上），但进程活着，
+        // 诊断与优雅关闭路径仍然可用——比 std::terminate 带走整条音频服务好。
+        log_error("event=control.io_run_failed");
+    }
     close_all();
     log_debug("event=control.io_stopped");
 }

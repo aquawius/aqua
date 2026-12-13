@@ -12,6 +12,7 @@
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -649,6 +650,37 @@ TEST(ControlServerTest, IdleConnectionIsClosedAfterTheIdleTimeout)
     // 握手后一帧都不发：连接必须在 idle_timeout 之后被服务端关闭（读到 EOF/reset，
     // 而不是读超时）。
     EXPECT_TRUE(probe.wait_for_peer_close(3000));
+}
+
+// 帧处理里抛出的异常必须被关在这一条连接里。它从 asio 完成回调逃出去会被抛给
+// io_context::run() 的调用方——那是 control_thread_ 的 jthread 函数体，std::terminate
+// 会带走整个服务端进程，所有客户端同时断连。用 pre-bind hook 注入一次抛出。
+TEST(ControlServerTest, AThrowingFrameHandlerClosesOnlyThatConnection)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/true));
+
+    std::atomic<int> hook_calls { 0 };
+    fixture.server->set_test_pre_bind_session([&hook_calls](std::uint32_t, std::uint32_t) {
+        hook_calls.fetch_add(1, std::memory_order_relaxed);
+        throw std::runtime_error("injected frame handler failure");
+    });
+
+    Probe bad(fixture.server->bound_port(), false);
+    ASSERT_TRUE(bad.connected());
+    net::ConnectRequest request;
+    request.client_name = "throwing-client";
+    ASSERT_TRUE(bad.send(request));
+    // 服务端关掉这一条：客户端读到 EOF，而不是挂到接收超时。
+    EXPECT_TRUE(bad.wait_for_peer_close(3000));
+    EXPECT_EQ(hook_calls.load(std::memory_order_relaxed), 1);
+
+    // 进程活着，且其他连接不受影响：清掉钩子后新连接照常握手。
+    fixture.server->set_test_pre_bind_session({ });
+    Probe good(fixture.server->bound_port(), false);
+    ASSERT_TRUE(good.connected());
+    const auto ack = connect_and_wait(good, "healthy-client");
+    EXPECT_EQ(ack.status, net::StatusCode::Ok) << ack.detail;
 }
 
 // 44.1 kHz 的会话不能把"5 ms"和"4989 µs"判成两种几何：两者折算后都是 220 帧，
