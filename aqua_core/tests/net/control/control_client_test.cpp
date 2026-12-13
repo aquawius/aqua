@@ -288,6 +288,18 @@ TEST(ControlClientTest, ConnectRejectsNonLiteralAddress)
     EXPECT_EQ(connected.error(), net::ControlClientError::InvalidAddress);
 }
 
+TEST(ControlClientTest, BracketedIpv6LiteralIsNotRejectedAsAnInvalidAddress)
+{
+    // 校验入口 validate_client_endpoint 走 parse_ip_address，它会剥掉可选的方括号。
+    // 连接期若仍用 make_address，用户输入的 "[::1]" 会通过校验却报"服务器地址无效"——
+    // 报错与输入自相矛盾，CLI/GUI/C API 三条入口都受影响。
+    // 端口 1 上不会有人监听，但地址本身必须被接受：结果不能是 InvalidAddress。
+    net::ControlClient client;
+    const auto connected = client.connect_to_server("[::1]", 1);
+    ASSERT_FALSE(connected.has_value());
+    EXPECT_NE(connected.error(), net::ControlClientError::InvalidAddress);
+}
+
 TEST(ControlClientTest, CloseReleasesControlSocket)
 {
     Fixture fixture;

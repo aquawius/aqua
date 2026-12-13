@@ -2,6 +2,7 @@
 
 #include "aqua/logger/logger.h"
 #include "aqua/config/control_config.h"
+#include "aqua/net/address/address_utils.h"
 #include "aqua/net/control/control_protocol.h"
 #include "aqua/net/control/stream_table.h"
 #include "aqua/session/stream_profile.h"
@@ -163,10 +164,15 @@ bool ControlClient::is_connected() const noexcept
 std::expected<void, ControlClientError> ControlClient::connect_to_server(const std::string& ip,
     std::uint16_t port)
 {
-    std::error_code ec;
-    const auto address = asio::ip::make_address(ip, ec);
-    if (ec) {
-        log_error_fmt("event=control.invalid_address address=\"{}\" err=\"{}\"", aqua::log_quote(ip), aqua::log_quote(aqua::format_system_error_message(ec)));
+    asio::ip::address address { };
+    try {
+        // 与 UDP 侧 set_remote 同源：parse_ip_address 会剥掉可选的 IPv6 方括号。
+        // 校验入口（validate_client_endpoint）用的就是它，这里若改回 make_address，
+        // 用户输入的 "[::1]" 会通过校验却在连接期报"服务器地址无效"——报错与输入
+        // 自相矛盾，且 CLI/GUI/C API 三条入口都受影响。
+        address = ::aqua::net::parse_ip_address(ip);
+    } catch (const std::exception& e) {
+        log_error_fmt("event=control.invalid_address address=\"{}\" err=\"{}\"", aqua::log_quote(ip), aqua::log_quote(format_exception_message(e)));
         return std::unexpected(ControlClientError::InvalidAddress);
     }
     if (port == 0) {
@@ -214,6 +220,7 @@ std::expected<void, ControlClientError> ControlClient::connect_to_server(const s
         return std::unexpected(ControlClientError::ConnectFailed);
     }
     // 同步请求改用非阻塞 IO + 可中断 poll；deadline/abort 最多延迟一个 50ms 切片。
+    std::error_code ec;
     socket_->non_blocking(true, ec);
     if (ec) {
         socket_.reset();
