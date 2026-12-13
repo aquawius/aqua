@@ -4,6 +4,7 @@
 #include "aqua/logger/logger.h"
 #include "aqua/net/address/address_utils.h"
 #include <algorithm>
+#include <chrono>
 
 #include <utility>
 
@@ -41,13 +42,7 @@ public:
                 family_ == net::IpFamily::V6 ? "v6" : "v4");
         }
         auto self = shared_from_this();
-        handshake_timer_.expires_after(owner_.config_.handshake_timeout);
-        handshake_timer_.async_wait([self](const std::error_code& ec) {
-            if (!ec) {
-                log_warn("event=control.handshake_timeout");
-                self->close();
-            }
-        });
+        arm_watchdog(owner_.config_.handshake_timeout, true);
         read_header();
     }
 
@@ -60,8 +55,11 @@ public:
     {
         if (!handshake_complete_) {
             handshake_complete_ = true;
-            std::error_code ignored;
-            handshake_timer_.cancel(ignored);
+            // 握手成功后换成**空闲看门狗**：连接不再可以永久空闲（否则 64 条连接
+            // 的槽位会被"发一次 Connect 就不说话"的对端长期占满）。此后每读到一个
+            // 帧头都会重装（重装点在 read_header，不等 body），所以健康连接（1s
+            // keepalive）永远不会触发。
+            arm_watchdog(owner_.config_.idle_timeout, false);
         }
     }
 
@@ -100,6 +98,35 @@ public:
     }
 
 private:
+    // 连接级看门狗：握手前是 handshake_timeout，握手后是 idle_timeout。同一个
+    // steady_timer 复用；重装（expires_after）使上一次等待以 operation_aborted
+    // 完成，回调按 ec 忽略。noexcept：调用点在握手完成 noexcept 路径上。
+    void arm_watchdog(std::chrono::milliseconds timeout, bool handshake_phase) noexcept
+    {
+        if (closed_) {
+            return;
+        }
+        try {
+            handshake_timer_.expires_after(timeout);
+            auto self = shared_from_this();
+            handshake_timer_.async_wait([self, handshake_phase](const std::error_code& ec) {
+                if (ec) {
+                    return; // 重装或 close() 导致的取消
+                }
+                // 字面量事件名（日志契约：event=<domain>.<action> 必须可 grep）。
+                if (handshake_phase) {
+                    log_warn("event=control.handshake_timeout");
+                } else {
+                    log_warn("event=control.idle_timeout");
+                }
+                self->close();
+            });
+        } catch (...) {
+            // 定时器装不上（executor 已停/bad_alloc）：不阻断连接，退化为无看门狗。
+            log_debug("event=control.watchdog_arm_failed");
+        }
+    }
+
     void read_header()
     {
         auto self = shared_from_this();
@@ -116,6 +143,11 @@ private:
                     // 会把一条已经错位的流继续读下去。
                     self->close();
                     return;
+                }
+                // 一帧到达即视为"活着"：重装空闲看门狗（握手前不重装，免得垃圾帧
+                // 无限延长握手窗口）。
+                if (self->handshake_complete_) {
+                    self->arm_watchdog(self->owner_.config_.idle_timeout, false);
                 }
                 if (header->body_len == 0) {
                     self->owner_.handle_frame(self, header->type, { });

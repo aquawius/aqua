@@ -12,7 +12,12 @@
 //   - 分配/复用/释放由 StreamTable 维护（引用计数，最后一个订阅者离开即释放 id）；
 //   - 上限（max_streams）是产品约束：客户端数量少，流数量必须跟着有界。
 //
-// 线程契约：只在控制线程（会话建立/断开）上调用，不加锁。
+// 线程契约：
+//   - 写侧（join / leave）只在控制线程（会话建立/断开）上调用；它们自己取 mutex_。
+//   - 发送 worker 不直接遍历表：先读 generation()（原子），变了才 snapshot() 拿一份
+//     一致性拷贝，之后不再加锁。
+//   - find() / find_by_key() / size() 内部加锁，可从任意线程调用（诊断、测试）。
+//   构造函数完成后 capabilities() 不可变，返回引用且无需加锁。
 
 #include "aqua/audio/audio_format.h"
 #include "aqua/config/audio_config.h"
@@ -169,9 +174,11 @@ public:
     // 返回 false 表示该 id 不存在（重复离开/未知 id）。
     bool leave(std::uint32_t stream_id);
 
+    // 以下三个读取都**自己加锁**（可从任意线程调用）；不要在一次外部调用里假设
+    // "读到的两个值属于同一时刻"，需要一致性就取 snapshot()。
     [[nodiscard]] std::optional<StreamEntry> find(std::uint32_t stream_id) const;
     [[nodiscard]] std::optional<StreamEntry> find_by_key(const StreamKey& key) const;
-    [[nodiscard]] std::size_t size() const noexcept { return entries_.size(); }
+    [[nodiscard]] std::size_t size() const;
     // **不要用 entries()**：它返回内部 vector 的引用，而发送 worker 线程每帧都要遍历它，
     // 控制线程此时可能在 join() 里 push_back（vector 重分配 ⇒ 悬空引用/迭代器）。
     // 读路径改成两步：先读 generation()（原子、无锁），变了才 snapshot() 拿一份拷贝。
@@ -188,6 +195,9 @@ public:
     [[nodiscard]] const ServerCapabilities& capabilities() const noexcept { return caps_; }
 
 private:
+    // 调用方必须已持 mutex_（join 的查重路径）。
+    [[nodiscard]] std::optional<StreamEntry> find_by_key_locked(const StreamKey& key) const;
+
     ServerCapabilities caps_;
     std::vector<StreamEntry> entries_;
     // 保护 entries_：写侧是控制线程，读侧是发送 worker（只看快照 + 原子 generation）。

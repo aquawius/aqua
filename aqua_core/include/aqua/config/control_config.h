@@ -33,6 +33,17 @@ inline constexpr std::uint32_t CONTROL_KEEPALIVE_MISS_THRESHOLD = 3;
 
 // 连接建立后、首个完整控制帧之前的最长等待；半开连接不得无限占 FD。
 inline constexpr std::chrono::milliseconds CONTROL_HANDSHAKE_TIMEOUT { 2000 };
+// 握手成功后的**空闲看门狗**：连接上连续这么久没有任何完整控制帧即关闭。
+//
+// 为什么需要它：handshake_timeout 只管"握手前"，而握手成功后连接可以永久空闲——
+// 64 条连接的槽位（每条还占一个 4 KB 收包缓冲）会被"发一次 Connect 然后不说话"
+// 的对端长期占满，合法客户端随后被 connection_limit 拒绝。
+//
+// 取值推导：客户端 keepalive 每 CONTROL_KEEPALIVE_INTERVAL(1s) 一帧（它在 Connect
+// 成功后立即启动，早于播放管线初始化），所以健康连接的空闲上限约 1s + 一次请求
+// 耗时(≤CONTROL_IO_TIMEOUT 2s) = 3s；5s 留一整个 keepalive 周期余量，同时不晚于
+// SESSION_TIMEOUT(5s) 的会话过期语义。
+inline constexpr std::chrono::milliseconds CONTROL_IDLE_TIMEOUT { 5000 };
 // 同时存在的控制连接上限（含握手中的连接）。
 inline constexpr std::uint32_t CONTROL_MAX_CONNECTIONS = 64;
 

@@ -270,7 +270,7 @@ StreamTable::JoinResult StreamTable::join(const StreamKey& key)
     StreamKey normalized = normalize_stream_key(key);
     normalized.packet_us = validation.actual_packet_us;
 
-    if (const auto existing = find_by_key(normalized)) {
+    if (const auto existing = find_by_key_locked(normalized)) {
         // 同配置共享：不新建编码器、不换 SSRC，只是多一个订阅者。
         for (auto& entry : entries_) {
             if (entry.stream_id == existing->stream_id) {
@@ -336,9 +336,22 @@ std::optional<StreamEntry> StreamTable::find(std::uint32_t stream_id) const
     return *it;
 }
 
+std::size_t StreamTable::size() const
+{
+    const std::lock_guard lock(mutex_);
+    return entries_.size();
+}
+
 std::optional<StreamEntry> StreamTable::find_by_key(const StreamKey& key) const
 {
+    // 公开读路径：调用方不持锁（诊断/测试），归一化在锁外算完再进临界区。
     const auto normalized = normalize_stream_key(key);
+    const std::lock_guard lock(mutex_);
+    return find_by_key_locked(normalized);
+}
+
+std::optional<StreamEntry> StreamTable::find_by_key_locked(const StreamKey& normalized) const
+{
     const auto it = std::ranges::find_if(
         entries_, [&normalized](const StreamEntry& e) { return e.key == normalized; });
     if (it == entries_.end()) {

@@ -157,6 +157,22 @@ public:
         return frame;
     }
 
+    // 等待对端关闭连接：读到 EOF/reset 为 true，读超时为 false。
+    // 用来断言"空闲看门狗真的关掉了连接"，而不是只断言"没有回包"。
+    [[nodiscard]] bool wait_for_peer_close(std::uint32_t max_wait_ms)
+    {
+        if (!connected_) {
+            return true;
+        }
+        std::error_code ec;
+        set_receive_timeout(socket_, max_wait_ms);
+        std::array<std::byte, 1> byte { };
+        asio::read(socket_, asio::buffer(byte), ec);
+        set_receive_timeout(socket_, 2000);
+        return ec == asio::error::eof || ec == asio::error::connection_reset
+            || ec == asio::error::connection_aborted;
+    }
+
 private:
     asio::io_context ioc_;
     asio::ip::tcp::socket socket_;
@@ -184,7 +200,8 @@ struct ServerFixture {
         std::uint32_t sample_rate = 48000, bool per_stream_duration = false,
         std::uint32_t max_streams = 8,
         std::chrono::milliseconds handshake_timeout = std::chrono::milliseconds { 0 },
-        std::uint32_t max_connections = 0)
+        std::uint32_t max_connections = 0,
+        std::chrono::milliseconds idle_timeout = std::chrono::milliseconds { 0 })
     {
         net::ControlServerConfig config;
         config.ipv4 = std::move(ipv4);
@@ -196,6 +213,9 @@ struct ServerFixture {
         }
         if (max_connections != 0) {
             config.max_connections = max_connections;
+        }
+        if (idle_timeout.count() > 0) {
+            config.idle_timeout = idle_timeout;
         }
         config.profile = aqua::session::StreamProfile {
             audio::AudioFormat { audio::AudioEncoding::PCM_F32LE, 2, sample_rate },
@@ -608,6 +628,27 @@ TEST(ControlServerTest, UnknownMessageTypeIsAnsweredWithError)
         EXPECT_EQ(error.status, net::StatusCode::InvalidArgument);
         EXPECT_EQ(error.detail, "unexpected message type");
     }
+}
+
+// 握手成功后连接不能永久空闲：handshake_timeout 只管"握手前"，而 64 条连接的
+// 槽位（每条还占一个 4 KB 收包缓冲）会被"发一次 Connect 就不说话"的对端长期
+// 占满。空闲看门狗在握手完成时装上，此后每个完整帧都会重装。
+TEST(ControlServerTest, IdleConnectionIsClosedAfterTheIdleTimeout)
+{
+    ServerFixture fixture;
+    ASSERT_TRUE(fixture.start("127.0.0.1", "", kUdpPort, /*negotiate=*/false, kFrameCount,
+        audio::MediaCodecKind::Pcm, 48000, /*per_stream_duration=*/false, /*max_streams=*/8,
+        /*handshake_timeout=*/std::chrono::milliseconds { 0 }, /*max_connections=*/0,
+        /*idle_timeout=*/std::chrono::milliseconds { 150 }));
+
+    Probe probe(fixture.server->bound_port(), false);
+    ASSERT_TRUE(probe.connected());
+    const auto ack = connect_and_wait(probe, "idle-client");
+    ASSERT_EQ(ack.status, net::StatusCode::Ok);
+
+    // 握手后一帧都不发：连接必须在 idle_timeout 之后被服务端关闭（读到 EOF/reset，
+    // 而不是读超时）。
+    EXPECT_TRUE(probe.wait_for_peer_close(3000));
 }
 
 // 44.1 kHz 的会话不能把"5 ms"和"4989 µs"判成两种几何：两者折算后都是 220 帧，
