@@ -187,7 +187,9 @@ to drive the impairment proxy.
 
 ### CI and releases
 
-GitHub Actions builds and tests Windows x64 and Android arm64 on every push. Tags trigger the Release workflow, which
+Both CI jobs are manual (`workflow_dispatch`; pick `windows`, `android` or `all`). The Windows job builds Debug and
+Release and runs the full `ctest` suite; the Android job builds both native flavours and the two APKs (debug-signed,
+because the checkout carries no keystore). Tags trigger the Release workflow, which
 publishes the Windows zip and the Android APK together with SHA-256 checksums. Android release signing requires
 repository secrets; a debug-signed fallback is never published.
 

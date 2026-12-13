@@ -14,8 +14,14 @@
 // 不用"首分片的 seq"当帧号，因为丢一整帧会让 seq 跳 N，store 会把 1 个缺口数成 N 个；
 // 而 timestamp 是媒体时间线，丢多少帧都算得准。
 //
-// 线程契约：单线程（收包 strand）。push()/expire() 无分配、无锁；返回的 payload 视图
-// 指向本对象内部，下一次 push() 之前有效。
+// 线程契约：单线程（收包 strand）。push()/expire() 无分配、无锁。
+//
+// **payload 视图有两条不同的失效规则，调用方必须按分片数区分**：
+//   - 单分片（frag_count==1，绝大多数包）：视图直接指向调用方传入的 wire 缓冲，
+//     即**下一次收包**就会失效（transport 复用自己的 recv 缓冲）；
+//   - 多分片：视图指向本对象的 slot 缓冲，**下一次 push()** 才失效。
+// 两条规则的共同结论是：**必须在同一个调用栈里立刻拷贝走**（当前唯一调用点就是
+// 同步拷进 PacketStore）。任何"把 AssembledFrame 传出去排队"的改动都会变成悬空读。
 
 #include "aqua/net/udp/network_frame.h"
 
@@ -50,7 +56,9 @@ struct AssembledFrame {
     std::uint32_t ssrc = 0;
     std::uint8_t payload_type = 0;
     std::uint64_t arrival_ns = 0; // 首片的到达时间
-    std::span<const std::byte> payload; // 指向内部缓冲，下一次 push 前有效
+    // 单分片指向 wire 缓冲（下一次收包失效）；多分片指向 slot（下一次 push 失效）。
+    // 见文件头的两条失效规则：必须在同一调用栈内拷贝走。
+    std::span<const std::byte> payload;
 };
 
 class FrameAssembler final {

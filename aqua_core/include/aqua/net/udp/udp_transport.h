@@ -147,6 +147,8 @@ public:
 
     // 启动异步接收循环。必须在 socket 打开（bind/open/set_remote 成功）后调用，
     // 未打开或已停止时返回 false 且不启动。
+    // **必须在 io_context::run() 开始之前调用**：handler 赋值与首次投递在调用方
+    // 线程同步完成（为了能同步返回启动失败），与 strand 上的收包回调没有同步。
     // handler 在 transport strand 上触发，禁止阻塞；handler 抛出的异常会被
     // 捕获并记录，不会终止接收循环。
     // 重复调用（接收循环已在运行）会被忽略，并记录 warning。

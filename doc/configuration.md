@@ -114,7 +114,7 @@ datagram、一个 SSRC）。
 | UDP 发送缓冲                    | 64 KiB（SO_SNDBUF）   | `network_config.h` `UDP_SEND_BUFFER_BYTES`                                 |
 | 每目标发送 lane 队列上限        | 64 datagram（2 的幂） | `network_config.h` `UDP_MAX_QUEUED_DATAGRAMS`                              |
 | 发送 lane 注册表上限 / 闲置 TTL | 64 / 30s              | `network_config.h` `UDP_MAX_TX_LANES` / `UDP_TX_LANE_IDLE_TIMEOUT`         |
-| 控制握手超时 / 连接上限         | 2s / 64               | `control_config.h` `CONTROL_HANDSHAKE_TIMEOUT` / `CONTROL_MAX_CONNECTIONS` |
+| 控制握手超时 / 空闲超时 / 连接上限 | 2s / 5s / 64          | `control_config.h` `CONTROL_HANDSHAKE_TIMEOUT` / `CONTROL_IDLE_TIMEOUT` / `CONTROL_MAX_CONNECTIONS` |
 | 收包错误退避阈值                | 连续 8 次             | `network_config.h` `UDP_RX_BACKOFF_THRESHOLD`                              |
 | 收包退避起步 / 上限             | 5ms / 250ms           | `UDP_RX_BACKOFF_BASE_MS` / `UDP_RX_BACKOFF_MAX_MS`                         |
 
@@ -181,7 +181,7 @@ UDP 目标，端口由 `ConnectAck`
 | 发送追赶上限      |         一次唤醒最多 5 帧 | `runtime_config.h` `DISPATCH_MAX_CATCHUP_BURST`         |
 | 发送空转睡眠      |                      1 ms | `runtime_config.h` `DISPATCH_IDLE_SLEEP`                |
 | 时钟 marker 节流  |                    100 ms | `runtime_config.h` `CLOCK_MARKER_THROTTLE`              |
-| 块环跳变历史      | 1024 条（seqlock 定长环） | `audio/buffer/audio_block_ring.h` `kMaxSkipHistory`     |
+| 块环跳变历史      | 存储 16384 槽；实留约 PCM 窗口（9600 条） | `audio/buffer/audio_block_ring.cpp` `history_capacity_`；早于 `readable_floor` 的事件折叠进 `base_cum` |
 
 溢出策略（不是“调大就更稳”）：
 
@@ -401,7 +401,7 @@ u16 是旧数据通路的遗留，只由冻结回归覆盖， **不是产品行�
 |-------------------|--------:|-----------------------------------------------------------------------------------------|
 | 诊断快照间隔      | 1000 ms | `../aqua_core/include/aqua/config/diagnostics_config.h` `DIAGNOSTICS_SNAPSHOT_INTERVAL` |
 | 热路径日志节流    |     1 s | 同上 `LOG_THROTTLE_INTERVAL_NS`                                                         |
-| control poll      |  500 ms | `runtime/runtime_state.h` `RUNTIME_CONTROL_POLL_INTERVAL`                               |
+| control poll      |  500 ms | `../aqua_core/include/aqua/config/runtime_config.h` `RUNTIME_CONTROL_POLL_INTERVAL`（`runtime/runtime_state.h` 仅 `using` 转发） |
 | 设备事件合并窗口  | 1000 ms | `runtime/gating/device_event_window.h` `DeviceEventMergeWindow`                         |
 | push 拒绝汇总节流 | 1000 ms | `../aqua_core/include/aqua/config/diagnostics_config.h` `LOG_REJECT_INTERVAL_MS`        |
 

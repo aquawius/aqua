@@ -756,9 +756,16 @@ asio::ip::udp::endpoint UdpTransport::remote_endpoint() const noexcept
     return remote_;
 }
 
-// 启动接收循环。先做快速检查（未打开/已停止直接拒绝），真正的状态切换
-// （handler 赋值、receiving 标志、首次投递）dispatch 到 strand 上执行，
-// 这样即使多个调用线程竞争启动接收也是安全的。
+// 启动接收循环。先做快速检查（未打开/已停止直接拒绝），然后在**调用方线程**
+// 同步完成 handler 赋值、receiving 置位与首次投递——这是刻意的：只有同步投递
+// 才能把 async_wait 的启动失败（system_error）返回给调用方，而不是"日志里失败、
+// 外层报成功"。
+//
+// 代价是一条**硬前置条件**：必须在 io_context 开始运行之前调用（见
+// start_mutex 的注释与头文件契约）。若在 run() 期间调用，对 State::handler /
+// State::receiving 的写会与 strand 上的读（do_receive 的 handler 调用点）竞争，
+// 且破坏"同一 socket 的异步操作串行发起"。多个调用线程之间的竞争由 start_mutex
+// 串行化。
 std::expected<void, NetError> UdpTransport::start_receive(ReceiveHandler handler)
 {
     const auto& state = state_;

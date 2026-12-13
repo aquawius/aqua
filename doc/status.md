@@ -3,8 +3,8 @@
 本文件是产品与工程的 **当前状态**，不是路线图愿望清单。阶段只有三种状态：
 `CLOSED`（声明的验收项都有证据）、`OPEN`（仍有未达成项，写明性质）、`未启动`（设计/实现/验收均未开始）。
 
-基线：`0.5.0`（`CMakeLists.txt` 的 `AQUA_VERSION`，与 `vcpkg.json` 同步），最新 tag
-`0.5.0-alpha7`，`clean-refactor` 分支。控制面协议为 v1。
+基线：`0.5.0`（`CMakeLists.txt` 的 `AQUA_VERSION`，与 `vcpkg.json` 同步），最新 tag `v0.5.0`，
+当前开发分支 `master`（`clean-refactor` 线的收口已合入）。控制面协议为 v1。
 
 文档迁移已完成：正式文档集中在仓库根 `doc/`（17 份），旧文档树、根构建指南与设计草稿已删除。
 
@@ -23,7 +23,10 @@ Client；每个客户端流可以有自己的 codec（PCM/Opus）与打包时长
 
 ## 2. 测试基线
 
-- **当前基线（0.5.0 + clean-refactor 收口 + 收口后审查修复批，2026-12-02）**：Debug 与 Release 各 1303 个用例全绿、0
+- **最新实测（2026-12-13，`master` @ `6d856339` + 本轮审查修复）**：Windows x64 **Debug 1318 个用例全绿、0 失败**；
+  较 `2026-12-02` 的记录时点 +15（其后 PKTINFO 钉源、本地地址选择器等提交的回归，以及本轮新增的连接空闲超时、
+  GUI 重连策略与过期会话字段完整性用例）。Release 未在本轮复跑。
+- **记录时点基线（0.5.0 + clean-refactor 收口 + 收口后审查修复批，2026-12-02）**：Debug 与 Release 各 1303 个用例全绿、0
   disabled；并行与串行运行通过。新增错误投递 fence、AAudio 回调保活、设备枚举失败、可中断 Keepalive、真实 reaper、损伤代理有界化、冷启动
   marker、重预缓冲 target、JNI 数值边界，以及 RTP counter、WASAPI 生命周期、GUI 公共件、UI 字符串、Core include 边界、Runtime
   职责拆分、 Playout target/conceal/recovery 分层、trace golden、CLI SignalGuard 子进程回归、GUI 外观公共件、 Runtime 公共

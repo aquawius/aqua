@@ -173,8 +173,10 @@ ctest --preset windows-x64-release
 
 ### CI 与发布
 
-GitHub Actions 在每次 push 时构建并测试 Windows x64 与 Android arm64。tag 触发 Release workflow，发布 Windows zip 与
-Android APK 及 SHA-256 校验和。Android Release 签名需要仓库 secrets；不会发布 debug 签名的回退产物。
+CI 的两个 job 都是手动触发（`workflow_dispatch`，可选 `windows` / `android` / `all`）：Windows job 构建 Debug 与 Release
+并跑完整 `ctest`；Android job 构建两种 native 配置与两个 APK（debug 签名，因为 checkout 不带 keystore）。
+tag 触发 Release workflow，发布 Windows zip 与 Android APK 及 SHA-256 校验和。Android Release 签名需要仓库 secrets；
+不会发布 debug 签名的回退产物。
 
 ## 文档
 
