@@ -161,7 +161,8 @@ assets/                 # README 截图
 
 ### 测试
 
-测试基线是 **Debug 与 Release 各 1303 个用例全绿**（0 disabled）：
+最新实测基线是 **Debug 1321 个用例全绿**（0 disabled，2026-12-13 实测）。
+Release 上一次实测是 1303，之后没有复跑，数字已过期：
 
 ```powershell
 ctest --preset windows-x64-debug

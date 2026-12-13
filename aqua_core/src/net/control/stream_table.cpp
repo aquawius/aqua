@@ -319,7 +319,8 @@ bool StreamTable::leave(std::uint32_t stream_id)
         generation_.fetch_add(1, std::memory_order_release);
         return true;
     }
-    // 最后一个订阅者离开：释放 id，后续同配置请求会建一条新流（新 SSRC）。
+    // 最后一个订阅者离开：条目移除。id 不复用（next_stream_id_ 单调递增），后续同配置
+    // 请求会建一条新流（新 id、新 SSRC）。
     entries_.erase(it);
     generation_.fetch_add(1, std::memory_order_release);
     return true;

@@ -174,7 +174,8 @@ assets/                 # screenshots used by the READMEs
 
 ### Tests
 
-The test baseline is **1303 cases green in both Debug and Release** (0 disabled):
+The latest measured baseline is **1321 cases green in Debug** (0 disabled, measured 2026-12-13).
+Release was last measured at 1303 and has not been re-run since, so its number is stale:
 
 ```powershell
 ctest --preset windows-x64-debug

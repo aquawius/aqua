@@ -313,8 +313,9 @@ ConnectAck.status = InvalidArgument
 
 ### 5.5 SSRC 与流身份
 
-- SSRC 由服务端按流分配：非零、每流不同；客户端在首个通过校验的音频包上 **钉住** SSRC，之后 SSRC 不等的包丢弃（计入
-  `unexpected_sender_datagrams`）。SSRC=0 一律丢弃。
+- SSRC 由服务端按流分配：非零、每流不同。`ConnectAck.ssrc` 非零时客户端在**收包开始之前**就钉住 SSRC（错误首包
+  不能抢先成为流身份）；只有 `ConnectAck.ssrc == 0`（旧服务端回退）才退化为"首个通过校验的音频包上钉住"。此后
+  SSRC 不等的包丢弃（计入 `unexpected_sender_datagrams`）。SSRC=0 一律丢弃。
 - 客户端用 HeartbeatAck 的 **实际 sender endpoint** 学习对端（不要求它等于控制连接推导出的地址，以兼容 IPv6
   隐私地址/多地址/NAT）；音频来源必须是已学习 endpoint，或 SSRC 命中已钉住的流（命中时重新学习 endpoint，用于服务端上游地址变化的场景）。
 - 端口/地址变化（漫游、NAT 重绑）由 heartbeat 刷新；SSRC 变化表示 **新流**，不是同一流的漂移。生产环境没有会话内换 SSRC
@@ -560,6 +561,7 @@ Aqua 的网络协议按 **可信局域网**设计，当前代码没有以下任�
 | `max_datagram_bytes`      | 线上字段存在、严格编解码；服务端协商不使用它                                                                                                                   | 客户端 `ControlClient` 当前恒留 0；服务端按 1400/8192 自己的上限处理                                                                                               |
 | `stream_id=0` 的扇出      | `broadcast_to` 精确匹配 `stream_id`，未绑定会话不接收该流；只有未配置流表的旧路径走全广播                                                                      | `UdpServer::broadcast_to` 头注释仍写“0 也参与发送”，与实现不符；生产始终有流表，会话在 Connect 时即绑定                                                            |
 | 生产协商函数              | `ControlServer` 使用内部 `negotiate_session_stream()`                                                                                                          | `stream_table.h` 的通用 `negotiate()` 当前只有测试调用；生产协商在 `per_stream_packet_duration=true` 时允许逐流 codec/duration，只给 codec 时用该 codec 的默认时长 |
+| 客户端 SSRC 钉扎时机      | `ConnectAck.ssrc` 非零时在收包开始前钉住（`udp_client.cpp` 的 `expected_ssrc`）；为 0 才在首个通过校验的音频包上钉住                                               | 生产 `ConnectAck.ssrc` 必非 0，§5.5 早先只写了"首个音频包上钉住"那条回退路径                                                                                    |
 
 ## 11. 源码入口
 
