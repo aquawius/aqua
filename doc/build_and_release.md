@@ -215,14 +215,14 @@ core；只有 Android/JNI 使用 `aqua_capi`。测试目标清单见
 ### 4.4 产物落在哪里
 
 - **静态 core 库**：留在各自 build 目录，不发布。
-- **`aqua_capi`**：固定输出到 `<build>/bin`。Ninja/单配置生成器是
-  `cmake_build/<preset>/bin/libaqua.so`；Visual Studio 多配置生成器自动加配置子目录，即
-  `cmake_build/<preset>/bin/<Config>/aqua.dll`（测试 exe 也在同一目录）。
-- **CLI / GUI**：本地不覆盖输出目录时，Visual Studio 生成器按 target 目录落盘，例如
-  `cmake_build/windows-x64-debug/aqua_app/Debug/aqua_server_cli.exe`；CI/Release 额外传
-  `-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=<build>/bin`，因此统一落在 `bin/<Config>/`。
-- **测试可执行**：默认在各测试子目录下（如 `aqua_core/tests/audio/Debug/`）；`aqua_capi_test`
-  按上面的固定 `bin` 规则输出。测试不进入发布包。
+- **`aqua_capi`**：Windows Debug/Release preset 都输出到
+  `cmake_build/<preset>/bin/aqua.dll`（C API 测试 exe 也在同一目录）；Android/Ninja 单配置生成器输出到
+  `cmake_build/<preset>/bin/libaqua.so`。
+- **CLI / GUI 与测试 exe**：Windows Debug/Release preset 分别把运行时产物统一输出到
+  `cmake_build/windows-x64-{debug,release}/bin/`，不会再追加 `Debug` / `Release` 子目录。
+  `.obj`、静态库等中间产物仍留在原构建目录结构中。
+- **测试可执行**：Windows Debug/Release preset 与产品 exe 一样统一输出到对应构建树的 `bin/`；
+  未设置运行时输出目录的其他构建仍由生成器决定位置。测试不进入发布包。
 - **Android native**：`cmake_build/android-arm64-{debug,release}/bin/libaqua.so`，脚本随后拷到
   `app/src/{debug,release}/jniLibs/arm64-v8a/`；`libc++_shared.so` 放在
   `app/src/main/jniLibs/arm64-v8a/`。
@@ -376,8 +376,8 @@ Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上�
   `assembleDebug` / `assembleRelease`；CI checkout 没有 keystore，release APK 是 debug-signed。产物为两个 APK artifact（7
   天）。
 - **CI 只跑 Windows 与 Android。** 没有 Linux/macOS job；Android job 不跑 ctest。
-- CI 使用 `-DCMAKE_RUNTIME_OUTPUT_DIRECTORY=<workspace>/<build>/bin` 与
-  `-DVCPKG_APPLOCAL_DEPS=ON`，所以 CI 的 exe/DLL 统一在 `bin/<Config>/`，运行时 DLL 就在 exe 旁边。
+- Windows preset 为运行时产物设置配置专用目录，CI 与本地都输出到对应构建树的 `bin/`；CI 另用
+  `-DVCPKG_APPLOCAL_DEPS=ON` 将运行时依赖 DLL 放在 exe 旁边。
 - CI 的 `cmake --build --preset ... --parallel` 与 `ctest --preset ...` 和本地 preset 命令一致；差异只在生成器版本、缓存与输出目录覆盖。
 
 ### 7.2 Release（`.github/workflows/release.yml`）

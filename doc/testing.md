@@ -53,9 +53,9 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 - `ctest --preset` 已带 configuration；用 `--test-dir` 的写法要自己加 `-C`/`--build-config`。
 - 所有 GoogleTest 用例经 `aqua_discover_tests()` 设单用例 180s 超时；阻塞型测试自身仍必须用 RAII 释放等待条件，超时只是兜底。
 - 过滤是 CTest 正则；按 gtest 名字精确跑时用 `-R '^Suite\.Case$'` 更稳。
-- 想直接跑可执行文件时，测试 exe 默认在各测试子目录下（如
-  `cmake_build/windows-x64-debug/aqua_core/tests/audio/Debug/aqua_playout_tests.exe`），
-  `aqua_capi_test.exe` 在 `<build>/bin/<Config>/`。直接跑时可加
+- 想直接跑可执行文件时，Windows Debug/Release preset 的测试 exe 在 `<build>/bin/`
+  （例如 `cmake_build/windows-x64-debug/bin/aqua_playout_tests.exe`）；其他构建的路径由生成器决定。
+  直接跑时可加
   `--gtest_filter='Suite.Case'`；`--gtest_list_tests` 列出用例。
 - **Android 没有 test preset，也不构建测试**：两个 Android preset 都设置
   `AQUA_BUILD_TEST=OFF`、`AQUA_BUILD_APPS=OFF`，只构建 `aqua_capi`。

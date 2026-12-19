@@ -25,6 +25,12 @@ target_include_directories(aqua_capi_test PRIVATE
 set_target_properties(aqua_capi_test PROPERTIES
         RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
 )
+if (WIN32)
+    set_target_properties(aqua_capi_test PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/bin
+            RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/bin
+    )
+endif ()
 
 # 测试 exe 与 aqua_capi 同输出目录（<build>/bin），依赖 DLL 由 vcpkg
 # applocal 就地拷贝，无需额外拷贝步骤。
@@ -39,4 +45,10 @@ set_target_properties(aqua_capi_header_c_test PROPERTIES
         C_STANDARD 11
         C_STANDARD_REQUIRED ON
 )
+if (WIN32)
+    set_target_properties(aqua_capi_header_c_test PROPERTIES
+            RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/bin
+            RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/bin
+    )
+endif ()
 add_test(NAME aqua_capi_header_c COMMAND aqua_capi_header_c_test)

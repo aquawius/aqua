@@ -54,7 +54,6 @@ jobs:
         shell: pwsh
         run: >
           cmake --preset windows-x64-debug
-          -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="${{ github.workspace }}/cmake_build/windows-x64-debug/bin"
           -DVCPKG_APPLOCAL_DEPS=ON
           -DVCPKG_INSTALL_OPTIONS=--clean-after-build
 
@@ -82,7 +81,6 @@ jobs:
         shell: pwsh
         run: >
           cmake --preset windows-x64-release
-          -DCMAKE_RUNTIME_OUTPUT_DIRECTORY="${{ github.workspace }}/cmake_build/windows-x64-release/bin"
           -DVCPKG_APPLOCAL_DEPS=ON
           -DVCPKG_INSTALL_OPTIONS=--clean-after-build
 
@@ -101,7 +99,7 @@ jobs:
       - name: Stage debug product runtime
         shell: pwsh
         run: |
-          $bin = 'cmake_build/windows-x64-debug/bin/Debug'
+          $bin = 'cmake_build/windows-x64-debug/bin'
           $out = 'ci-artifacts/windows-x64-debug'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           foreach ($n in 'aqua_client_cli.exe', 'aqua_server_cli.exe', 'aqua_client_gui.exe', 'aqua_server_gui.exe') {
@@ -126,7 +124,7 @@ jobs:
       - name: Stage release product runtime
         shell: pwsh
         run: |
-          $bin = 'cmake_build/windows-x64-release/bin/Release'
+          $bin = 'cmake_build/windows-x64-release/bin'
           $out = 'ci-artifacts/windows-x64-release'
           New-Item -ItemType Directory -Force -Path $out | Out-Null
           foreach ($n in 'aqua_client_cli.exe', 'aqua_server_cli.exe', 'aqua_client_gui.exe', 'aqua_server_gui.exe') {

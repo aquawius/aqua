@@ -400,13 +400,21 @@ if (AQUA_BUILD_C_API)
     )
     set_target_properties(aqua_capi PROPERTIES
             OUTPUT_NAME aqua
-            # 产物固定到 <build>/bin（含配置子目录）：host 侧与测试 exe 同目录，
+            # 产物固定到 <build>/bin：Windows preset 按配置平铺；单配置生成器不变，
+            # host 侧与测试 exe 同目录，
             # 依赖 DLL 由 vcpkg applocal 就地拷贝；Android 侧为
             # cmake_build/<preset>/bin/libaqua.so，供同步脚本直接取用。
             LIBRARY_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
             RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin
     )
     if (WIN32)
+        # The Windows presets use a flat runtime output directory for each
+        # build tree; per-config properties suppress Visual Studio's default
+        # bin/Debug and bin/Release suffixes.
+        set_target_properties(aqua_capi PROPERTIES
+                RUNTIME_OUTPUT_DIRECTORY_DEBUG ${CMAKE_BINARY_DIR}/bin
+                RUNTIME_OUTPUT_DIRECTORY_RELEASE ${CMAKE_BINARY_DIR}/bin
+        )
         # C 接口无 __declspec(dllexport) 注解，按符号全导出（仅 C 函数，安全）。
         set_target_properties(aqua_capi PROPERTIES WINDOWS_EXPORT_ALL_SYMBOLS ON)
     endif ()

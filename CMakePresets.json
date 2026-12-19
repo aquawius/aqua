@@ -30,6 +30,7 @@
       "cacheVariables": {
         "VCPKG_TARGET_TRIPLET": "x64-windows",
         "CMAKE_BUILD_TYPE": "Debug",
+        "CMAKE_RUNTIME_OUTPUT_DIRECTORY_DEBUG": "${sourceDir}/cmake_build/windows-x64-debug/bin",
         "AQUA_SERVER_RT_DEBUG_LOG": "ON",
         "AQUA_CLIENT_RT_DEBUG_LOG": "ON",
         "AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG": "ON",
@@ -54,6 +55,7 @@
       "cacheVariables": {
         "VCPKG_TARGET_TRIPLET": "x64-windows",
         "CMAKE_BUILD_TYPE": "Release",
+        "CMAKE_RUNTIME_OUTPUT_DIRECTORY_RELEASE": "${sourceDir}/cmake_build/windows-x64-release/bin",
         "AQUA_SERVER_RT_DEBUG_LOG": "OFF",
         "AQUA_CLIENT_RT_DEBUG_LOG": "OFF",
         "AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG": "OFF",
