@@ -160,6 +160,7 @@ private:
 // ---------------------------------------------------------------------------
 enum class ImpairmentKind {
     None, // clean uniform pacing
+    Outage, // complete packet loss for the phase; sender media time keeps advancing
     DelayJitter, // per-packet extra delay ~ U[delay_min_ms, delay_max_ms]
                  // (proxy "set down delay 0 50" semantics)
     BurstLoss, // drop first burst_packets of every burst_period_packets window
@@ -496,6 +497,9 @@ public:
             bool dropped = false;
             switch (phase.kind) {
             case ImpairmentKind::None:
+                break;
+            case ImpairmentKind::Outage:
+                dropped = true;
                 break;
             case ImpairmentKind::DelayJitter:
                 extra_ms = phase.delay_min_ms
@@ -1034,6 +1038,66 @@ private:
     loss.burst_packets = burst_packets;
     loss.burst_period_packets = burst_period_packets;
     cfg.phases.push_back(loss);
+    return cfg;
+}
+
+// Wi-Fi recovery transition: clean playback -> complete outage -> intermittent
+// weak-link delivery -> a jittery transition -> clean recovery. Packet sequence,
+// RTP timestamp and SSRC remain continuous throughout; only network delivery is
+// impaired, matching a sender that keeps transmitting while Wi-Fi reconnects.
+[[nodiscard]] inline HarnessConfig wifi_recovery_scenario(double warmup_s = 20.0,
+    double outage_s = 3.0, double burst_loss_s = 4.0, double jitter_s = 4.0,
+    double recovery_s = 35.0)
+{
+    HarnessConfig cfg;
+    cfg.phases.push_back(Phase { warmup_s * 1000.0, ImpairmentKind::None });
+    cfg.phases.push_back(Phase { outage_s * 1000.0, ImpairmentKind::Outage });
+    // 16ms bursts of loss in each 40ms period (40% loss), deterministic and
+    // phase-relative. This lets some current packets through during recovery.
+    Phase weak_loss { burst_loss_s * 1000.0, ImpairmentKind::BurstLoss };
+    weak_loss.burst_packets = 8;
+    weak_loss.burst_period_packets = 20;
+    cfg.phases.push_back(weak_loss);
+    Phase transition { jitter_s * 1000.0, ImpairmentKind::DelayJitter };
+    transition.delay_min_ms = 0.0;
+    transition.delay_max_ms = 35.0;
+    cfg.phases.push_back(transition);
+    cfg.phases.push_back(Phase { recovery_s * 1000.0, ImpairmentKind::None });
+    return cfg;
+}
+
+// Two independent long gaps with clean playback between them. This catches
+// recovery state that appears correct once but remains poisoned for a later
+// outage (for example, stale frontier/hold state or a one-shot recovery latch).
+[[nodiscard]] inline HarnessConfig repeated_outage_recovery_scenario(
+    double warmup_s = 15.0, double outage_s = 2.0, double between_s = 10.0,
+    double final_recovery_s = 25.0)
+{
+    HarnessConfig cfg;
+    cfg.phases.push_back(Phase { warmup_s * 1000.0, ImpairmentKind::None });
+    cfg.phases.push_back(Phase { outage_s * 1000.0, ImpairmentKind::Outage });
+    cfg.phases.push_back(Phase { between_s * 1000.0, ImpairmentKind::None });
+    cfg.phases.push_back(Phase { outage_s * 1000.0, ImpairmentKind::Outage });
+    cfg.phases.push_back(Phase { final_recovery_s * 1000.0, ImpairmentKind::None });
+    return cfg;
+}
+
+// A short transmit-path queue survives the outage and releases old UDP packets
+// after the clean link is already carrying newer packets. The fixed delay is
+// intentionally bounded; this models a brief link-layer retry/driver backlog,
+// not UDP retransmission by the application.
+[[nodiscard]] inline HarnessConfig wifi_delayed_flush_scenario(double warmup_s = 15.0,
+    double outage_s = 2.0, double flush_s = 0.5, double flush_delay_ms = 180.0,
+    double recovery_s = 20.0)
+{
+    HarnessConfig cfg;
+    cfg.phases.push_back(Phase { warmup_s * 1000.0, ImpairmentKind::None });
+    cfg.phases.push_back(Phase { outage_s * 1000.0, ImpairmentKind::Outage });
+    Phase flush { flush_s * 1000.0, ImpairmentKind::DelayJitter };
+    flush.delay_min_ms = flush_delay_ms;
+    flush.delay_max_ms = flush_delay_ms;
+    cfg.phases.push_back(flush);
+    cfg.phases.push_back(Phase { recovery_s * 1000.0, ImpairmentKind::None });
     return cfg;
 }
 
