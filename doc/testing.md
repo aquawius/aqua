@@ -358,7 +358,7 @@ reset
    需要 gtest 级别的控制时，直接跑对应 exe：
 
    ```powershell
-   .\cmake_build\windows-x64-debug\aqua_core\tests\audio\Debug\aqua_playout_tests.exe --gtest_filter='PlayoutStopgapTest.*'
+   .\cmake_build\windows-x64-debug\bin\aqua_playout_tests.exe --gtest_filter='PlayoutStopgapTest.*'
    ```
 
 3. **串行/并行对照**：基线要求 `-j1` 与 `-j4` 都过。只在并行时失败，优先查端口复用、真实 socket 的时序假设、测试间共享临时资源；不要先改断言。

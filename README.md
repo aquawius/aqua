@@ -128,8 +128,8 @@ cmake --build --preset windows-x64-release --parallel
 Build outputs are under `cmake_build/`:
 
 ```powershell
-.\cmake_build\windows-x64-debug\aqua_app\Debug\aqua_server_cli.exe
-.\cmake_build\windows-x64-debug\aqua_app\Debug\aqua_client_cli.exe --server-ip <server-lan-ip>
+.\cmake_build\windows-x64-debug\bin\aqua_server_cli.exe
+.\cmake_build\windows-x64-debug\bin\aqua_client_cli.exe --server-ip <server-lan-ip>
 ```
 
 ### Desktop GUI
