@@ -1327,10 +1327,10 @@ TEST(PlayoutControllerTest, SubSlotHolesGrowConcealLossSlotEquivalent)
 // ---- 重锚精确落点 P=H−T + Missing 长洞跳 ----
 
 // u64 backward 重锚由 DropToTarget 接管（push 不再投递、手动 LateBurst
-// 不承接）。落点数学相同 P_t=H−T（H=media_frontier+F 亚槽），P_t 槽内偏移保留，精确
-// BL==T；核心落点断言保留，路径改断言 drop_events（与网络重锚分开）。
+// 不承接）。有内容的修剪落点 P_t=H−T（H=media_frontier+F 亚槽），P_t 槽内偏移保留；
+// Starved 超时若目标范围含有被跳过但仍 Ready 的槽，则保持播放头单调并重新预缓冲。
 // 前向重锚迁移：抽干态 OOW 必触发前向重锚（A−T 落点，见 playout_stopgap_test.cpp 硬回归），
-// 本用例改 hold 超时触发（A≈H，谓词假）以保留 H−T 亚槽精确落点覆盖。
+// 本用例改 hold 超时触发（目标区间无隐藏 Ready 槽）以覆盖 H−T 亚槽精确落点。
 TEST(PlayoutControllerTest, DropToTargetLandsExactMediaDepthT)
 {
     constexpr std::uint32_t F = 96, FB = 8;
@@ -1849,7 +1849,7 @@ TEST(PlayoutControllerTest, DropToTargetClampsToFirstAvailableFastStart)
     EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HighWater);
 }
 
-// hold_cap 超时 → DropToTarget（不再 legacy 自由前进）：P=H−T，drop 计数。
+// hold_cap 超时 → DropToTarget（不再 legacy 自由前进）：无隐藏 Ready 槽时落到 H−T。
 TEST(PlayoutControllerTest, DropToTargetOnHoldCapTimeout)
 {
     auto c = make_silence_controller();
@@ -2255,12 +2255,12 @@ TEST(PlayoutControllerTest, ResyncResetClearsStaleStreamStateNoFalseForwardReanc
     EXPECT_EQ(c->forward_reanchors(), 0u)
         << "旧流残留地雷：旧流 A 残留 → 前向重锚判据恒真 → 伪 ForwardReanchor 锚到旧 A−T（锁死自激）";
     EXPECT_EQ(c->last_drop_reason(), aqua::audio::DropReason::HoldTimeout);
-    EXPECT_EQ(c->playhead_media(), 1536u - t_first_eval * kHoldF)
-        << "落点在新流坐标 H−T（T=9 槽→672），非旧 A−T";
+    EXPECT_EQ(c->playhead_media(), 1536u)
+        << "隐藏旧槽会重播时保持 P，并等待新流达到 T 后恢复";
     EXPECT_EQ(c->drop_events(), 2u);
 
     // ---- drop 后新流继续收包不 Late/OOW（锁死自激链断死）----
-    for (std::uint64_t s = 16; s <= 22; ++s) {
+    for (std::uint64_t s = 16; s <= 24; ++s) {
         now += 2'000'000ull;
         push_ssrc(*c, tracker, s, 0x2u, now); // 旧代码 floor=29994 → 这里全 Late
     }
@@ -3848,4 +3848,80 @@ TEST(PlayoutControllerTest, InitialTargetReseedPreservesStartedTarget)
     controller->set_sample_rate(192000);
     EXPECT_EQ(controller->target_slots(), started_target);
     EXPECT_EQ(controller->target_generation(), generation);
+}
+
+// 全断流（不再有新包）且起播跳过的数据不在 H−T 回拨范围内时，既有 Starved 循环保持不变。
+TEST(PlayoutControllerTest, TotalStallRewindsPlayheadButNeverReplaysAudio)
+{
+    auto c = make_hold_controller(6 * 2.0, 40.0); // PCM fill 开：掩盖可用才测得出重播
+    ASSERT_NE(c, nullptr);
+    for (std::uint64_t s = 0; s <= 11; ++s) {
+        push_aligned(*c, s, s + 1);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    for (int i = 0; i < 8; ++i) {
+        (void)c->pull(out, 0); // 抽干到前沿 P=H
+    }
+
+    std::uint64_t now = 1'000'000'000ull;
+    std::uint32_t non_silence_beats = 0;
+    std::uint64_t min_playhead = c->playhead_media();
+    for (int i = 0; i < 400; ++i) {
+        now += 2'000'000ull;
+        const auto r = c->pull(out, now);
+        if (r.silence_frames != kHoldF) {
+            ++non_silence_beats;
+        }
+        min_playhead = std::min(min_playhead, c->playhead_media());
+    }
+
+    EXPECT_EQ(non_silence_beats, 0u) << "断流期回拨段必须全静音：出现非静音即重播旧音频";
+    EXPECT_GT(c->drop_events(), 1u) << "全断流必然反复触发 DropToTarget";
+    EXPECT_LT(min_playhead, 1152u) << "目标范围无隐藏 Ready 槽时保留 H−T 行为";
+}
+
+// Starved drop 若回拨会重新暴露起播时被跳过的 Ready 槽，则应保持 P 并等新数据重新预缓冲。
+TEST(PlayoutControllerTest, StarvedDropRebuffersWithoutReplayingStartupSkippedSlots)
+{
+    auto c = make_hold_controller(6 * 2.0, 0.0); // 起播 T=6 槽
+    ASSERT_NE(c, nullptr);
+    for (std::uint64_t s = 0; s <= 11; ++s) {
+        push_aligned(*c, s, s + 1);
+    }
+    std::vector<std::byte> out(static_cast<std::size_t>(kHoldF) * kHoldFB);
+    (void)c->pull(out, 0); // 起播 P=576，跳过 seq0..5，消费 seq6
+    ASSERT_EQ(c->playhead_media(), 672u);
+
+    c->set_test_forced_target_slots(20);
+    c->update_target({ }, 1'000'000'000ull);
+    ASSERT_EQ(c->target_slots(), 20u);
+
+    // 消费 seq7..11 到 H=1152，再等 Starved hold 耗尽。
+    for (int i = 0; i < 5; ++i) {
+        (void)c->pull(out, 0);
+    }
+    ASSERT_EQ(c->playhead_media(), 1152u);
+    bool dropped = false;
+    std::uint64_t now = 1'000'000'000ull;
+    for (int i = 0; i < 100 && !dropped; ++i) {
+        now += 2'000'000ull;
+        dropped = c->pull(out, now).state == PlayoutState::DropToTarget;
+    }
+    ASSERT_TRUE(dropped);
+    EXPECT_EQ(c->playhead_media(), 1152u) << "Starved 不得倒退到 H−T 暴露旧槽";
+
+    const auto held = c->pull(out, now + 2'000'000ull);
+    EXPECT_EQ(held.state, PlayoutState::Prebuffer);
+    EXPECT_EQ(held.silence_frames, kHoldF);
+    EXPECT_TRUE(std::all_of(out.begin(), out.end(), [](std::byte b) { return b == std::byte { 0 }; }))
+        << "没有新包时旧 Ready 槽必须保持不可播";
+
+    // 新流量累计到 T=20 槽后重新开播，且播放头不倒退。
+    for (std::uint64_t s = 12; s < 32; ++s) {
+        push_aligned(*c, s, s + 1);
+    }
+    const auto resumed = c->pull(out, now + 4'000'000ull);
+    EXPECT_EQ(resumed.state, PlayoutState::Content);
+    EXPECT_EQ(resumed.silence_frames, 0u);
+    EXPECT_GT(c->playhead_media(), 1152u);
 }

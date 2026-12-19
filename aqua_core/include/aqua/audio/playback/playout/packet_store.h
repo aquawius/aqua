@@ -174,6 +174,12 @@ public:
     // state + generation 复查与并发快照语义同 first_available()。
     [[nodiscard]] std::optional<std::uint64_t> first_available_media() const noexcept;
 
+    // Whether any published packet in [first_sequence, last_sequence) is still Ready,
+    // including packets hidden below play_floor. Used before a backward playout reanchor
+    // to avoid making already-skipped audio playable again. O(capacity), exceptional path.
+    [[nodiscard]] bool has_ready_sequence_in_range(std::uint64_t first_sequence,
+        std::uint64_t last_sequence) const noexcept;
+
     // 诊断：已接受 u64 包的最大 media_frame（relative exact media）。
     // 0 = 从未观测（u16 旧路径不推进它）。生产者写、诊断线程读，relaxed 原子。
     // 供 media_frame/F 与扩展序号前沿对账；controller 也用它 + F 计算 exact-media 内容前沿。

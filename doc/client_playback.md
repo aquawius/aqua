@@ -395,7 +395,7 @@ initial_target = prefill_target = reset_target = fixed_slots
 | `Conceal`       | Content 子态：已知洞 `P < m` 且 H>P    | 先出洞，P 前进到 m                        |
 | `Starved`       | 前沿无内容 `H ≤ P`，无 marker/OOW      | hold，P 完全不动                          |
 | `SourceSilence` | marker 确认源静默                      | P 随 marker ratchet 单调前进（不是 hold） |
-| `DropToTarget`  | 高水位/OOW/卡死/hold 超时/前向重锚     | P 落到目标深度，epoch++                   |
+| `DropToTarget`  | 高水位/OOW/卡死/hold 超时/前向重锚     | 有内容时修剪到目标深度；Starved 若回退会暴露旧包则保持 P 并重新预缓冲 |
 | `Resync`        | generation/SSRC 变化，等控制线程 reset | 只输出静音                                |
 
 缺槽不阻塞 RT：每个 callback 继续填满请求帧数并前进时间轴；掩盖/静音是输出内容，不是停表。
@@ -528,14 +528,15 @@ high_water = bl_ewma_ms > T_ms + max(10ms, arrival_gap_p99_ms)
 
 ```text
 正常：P_target = clamp(H − T, first_available_media, H)
+Starved：若 H−T < P_entry 且 [H−T, P_entry) 中有隐藏 Ready 包，则 P_target = P_entry 并重新预缓冲；否则保持既有目标
 前向：P_target = A_frames − T，绕过 H clamp（见 §8.3）
 ```
 
 - `H = content_head`（u64 = `media_frontier + F`；u16 = `(highest+1)×F`）。
 - 可用内容 < T 时落到最早可用，并 `fast_start`：下一拍立即播，不重新 prefill。
-- Drop 是 **真跳变**：`reanchor_to_media` 使 epoch++，播放头/floor 同步，清槽与淡入状态，计
-  `drop_events`/`drop_frames`；解码器 PLC 连续计数清零。
-- 正常支 `started` 保持（fast_start），不重新 prefill；只有前向重锚重新 prefill。
+- Drop 是 **真跳变**：`reanchor_to_media` 使 epoch++，播放头/floor 同步，清掩盖与淡入状态，计
+  `drop_events`/`drop_frames`；解码器 PLC 连续计数清零。若 Starved 回退会暴露仍在 store 的旧 `Ready` 槽，则保持 P，`drop_frames` 为 0，并重新预缓冲。
+- 高水位修剪在有内容时保持 `started`（不足 T 时 fast_start）；前向重锚重新 prefill。Starved 仅在回退区间含隐藏旧包时清 `started` 并重新 prefill，否则保留原有 Starved 目标轨迹。
 
 ### 8.3 前向重锚（窗口锁死逃生）
 
@@ -567,7 +568,7 @@ P_target = forward ? A_frames − T_frames : H − T_frames
   `s_est = marker_media + sample_rate × elapsed`；`P_target = s_est − T`，只允许前跳，不回拨； ratchet 是“P 声明前进”，不
   bump epoch（不是时间线断裂）。
 - marker 丢失：超过 2 个 marker 周期（200ms）没有新 marker，转 Starved hold；hold 预算
-  `hold_cap = min(capacity_ms − T_ms − packet_ms, 200ms)`，耗尽后 DropToTarget（HoldTimeout）。
+  `hold_cap = min(capacity_ms − T_ms − packet_ms, 200ms)`，耗尽后 DropToTarget（HoldTimeout）；若回退目标会暴露隐藏旧包，则保持 P 并等待恢复流量达到 T 后重新预缓冲。
 - 内容恢复时，Accepted 包把 `gap_until` 设为恢复包的真实 store 序号（以及精确媒体起点），播放头越过它才清；恢复包之前的缺口按源断档静音，之后的缺口按网络侧
   PLC/填充。
 - 注意：marker 是“源时钟注解”，不是内容；marker 丢失时源跳变可能被误判为网络缺口，这是当前已知假设（见 §12）。

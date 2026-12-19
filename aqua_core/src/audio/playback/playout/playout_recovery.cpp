@@ -431,7 +431,17 @@ void PlayoutController::apply_drop_to_target(bool frontier_empty,
     if (fam && p_target < *fam) {
         p_target = *fam; // clamp 到最早可用（只上抬；锁死期 store 空 → 不 clamp）
     }
-    if (!forward && p_target > content_head) {
+    // Starved 的 H−T 若回到当前 P 之前，检查这段里是否有被 floor 隐藏但仍 Ready
+    // 的包。只有确实会重新暴露已跳过音频时才保持 P 并 re-prefill；没有旧内容时保留
+    // 既有 Starved 控制轨迹（包括无数据期间的 hold/drop 行为）。
+    const auto p_entry_sequence_end = p_entry / frame_count_
+        + static_cast<std::uint64_t>(p_entry % frame_count_ != 0);
+    const bool starved_reprefill = frontier_empty && !forward && p_target < p_entry
+        && store_->has_ready_sequence_in_range(p_target / frame_count_, p_entry_sequence_end);
+    if (starved_reprefill) {
+        p_target = p_entry;
+    }
+    if (!forward && !starved_reprefill && p_target > content_head) {
         p_target = content_head; // 仅非 forward 保留 H clamp（forward 必须绕过）
     }
     if (forward) {
@@ -459,9 +469,10 @@ void PlayoutController::apply_drop_to_target(bool frontier_empty,
     continuity_pending_ = true;
     std::fill(last_samples_.begin(), last_samples_.end(), 0.0f);
     const auto depth = content_head > p_target ? content_head - p_target : 0ull;
-    // forward：re-prefill 不 fast_start（下一拍 ready 要求 BL≥T，新包到达后
-    // 走 !started_ 的 P=H_new−T 开播）；正常支保持"drop 后立即播"。
-    fast_start_ = !forward && depth < t_frames;
+    // forward / Starved：re-prefill 不 fast_start（下一拍 ready 要求 BL≥T，新包到达后
+    // 走 !started_ 的 P=H_new−T 开播）；有内容的常规修剪保持"drop 后立即播"。
+    const bool reprefill = forward || starved_reprefill;
+    fast_start_ = !reprefill && depth < t_frames;
     const auto jumped = p_target > p_entry ? p_target - p_entry : p_entry - p_target;
     drop_events_.fetch_add(1, std::memory_order_relaxed);
     drop_frames_.fetch_add(jumped, std::memory_order_relaxed);
@@ -471,8 +482,8 @@ void PlayoutController::apply_drop_to_target(bool frontier_empty,
     reset_conceal_state(true);
     last_drop_reason_.store(static_cast<std::uint8_t>(drop_reason),
         std::memory_order_relaxed);
-    if (forward) {
-        started_ = false; // re-prefill：等够 T 再开播，避免落点深度 0 连续 underrun
+    if (reprefill) {
+        started_ = false; // 等够 T 再开播，避免回拨旧槽或落点深度 0 连续 underrun
         reprefill_pending_ = true;
     }
 #if AQUA_CLIENT_RT_DEBUG_LOG

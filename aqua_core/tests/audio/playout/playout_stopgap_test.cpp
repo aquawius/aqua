@@ -202,7 +202,7 @@ TEST(PlayoutStopgapTest, ForwardReanchorOnlyWhenFrontierEmptyAndUnreachable)
         EXPECT_EQ(c->forward_reanchors(), 0u);
         EXPECT_EQ(c->last_drop_reason(), DropReason::HighWater);
     }
-    // (b) 真断流：A≈H（谓词假）→ hold 超时 drop 退化旧 H−T。
+    // (b) 真断流：A≈H（谓词假），目标区间无隐藏 Ready 槽 → hold 超时 drop 落 H−T。
     {
         auto c = make_stopgap_controller(12.0);
         ASSERT_NE(c, nullptr);
