@@ -76,7 +76,8 @@ namespace {
             bool start_event_stale = false;
         };
 
-        explicit MockAudioCapture(Behavior behavior = { })
+        MockAudioCapture() = default;
+        explicit MockAudioCapture(Behavior behavior)
             : behavior_(behavior)
         {
         }

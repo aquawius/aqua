@@ -103,7 +103,7 @@ TEST(PlayoutEventEvalTest, StallBelowThresholdNeverTriggersAndMatchesDisabled)
     ASSERT_EQ(ref->target_slots(), kInitialSlots);
 
     // 25.9ms：低于 30ms 阈值，且在 5s 网格内。
-    for (const auto now : { kEventNs, kEventNs + 500'000'000ull }) {
+    for (const auto now : { kEventNs, kEventNs + std::uint64_t{500000000} }) {
         eval(*c, now, 0.0, 25.9);
         eval(*ref, now, 0.0, 25.9);
         EXPECT_EQ(c->target_slots(), kInitialSlots) << "now=" << now;

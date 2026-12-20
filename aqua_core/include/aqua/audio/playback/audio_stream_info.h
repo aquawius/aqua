@@ -26,7 +26,8 @@ namespace aqua::audio {
 struct AudioStreamInfo {
     enum class Backend : std::uint32_t { None = 0,
         AAudio = 1,
-        Wasapi = 2 };
+        Wasapi = 2,
+        PipeWire = 3 };
 
     // performance_mode 统一词汇：与 AAUDIO_PERFORMANCE_MODE_* 数值一致
     // （AAudio 后端以 static_assert 锁定），WASAPI 复用同一取值空间。
@@ -124,6 +125,8 @@ struct AudioStreamInfo {
         return "aaudio";
     case AudioStreamInfo::Backend::Wasapi:
         return "wasapi";
+    case AudioStreamInfo::Backend::PipeWire:
+        return "pipewire";
     case AudioStreamInfo::Backend::None:
         break;
     }

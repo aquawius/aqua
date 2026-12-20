@@ -18,7 +18,7 @@
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 
 find_package(asio CONFIG REQUIRED)
-find_package(opus CONFIG REQUIRED)
+find_package(Opus CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 # speexdsp 没有 CMake config 包（只有头文件 + 库 + pkgconfig），走项目自带的 Find 模块。
 find_package(SpeexDSP REQUIRED)
@@ -224,6 +224,14 @@ if (ANDROID)
             src/audio/devices/aaudio/aaudio_device_manager.cpp
     )
 endif ()
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_package(PkgConfig REQUIRED)
+    pkg_check_modules(PIPEWIRE REQUIRED IMPORTED_TARGET libpipewire-0.3)
+    target_sources(aqua_core_devices PRIVATE
+            src/audio/devices/pipewire/pipewire_device_manager.cpp
+    )
+    target_link_libraries(aqua_core_devices PUBLIC PkgConfig::PIPEWIRE)
+endif ()
 
 # ---- Diagnostics：快照、字段块与紧凑渲染 ----
 add_library(aqua_core_diagnostics STATIC
@@ -281,6 +289,11 @@ if (AQUA_BUILD_SERVER_CORE)
         )
         target_link_libraries(aqua_server_core PUBLIC ole32 avrt winmm)
     endif ()
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_sources(aqua_server_core PRIVATE
+                src/audio/capture/pipewire/pipewire_audio_capture.cpp
+        )
+    endif ()
     target_link_libraries(aqua_server_core PUBLIC
             aqua_core_server_headers
             aqua_core_foundation
@@ -330,6 +343,11 @@ if (AQUA_BUILD_CLIENT_CORE)
         )
         # AAudio playback backend 直接链 libaaudio（低延迟 native audio API）。
         target_link_libraries(aqua_client_core PUBLIC aaudio)
+    endif ()
+    if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        target_sources(aqua_client_core PRIVATE
+                src/audio/playback/pipewire/pipewire_audio_playback.cpp
+        )
     endif ()
     target_link_libraries(aqua_client_core PUBLIC
             aqua_core_client_headers
