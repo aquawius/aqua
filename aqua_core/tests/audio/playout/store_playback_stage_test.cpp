@@ -798,3 +798,59 @@ TEST(StorePlaybackStageTest, RateStateSnapshotTracksLoopAction)
     (void)stage.pull(out, now + 10'000'000ull); // 本拍读到上一拍的 DropToTarget → Reset
     EXPECT_EQ(stage.rate_state(), RateLoopState::Reset) << "DropToTarget → Reset";
 }
+
+// 速率路径覆盖全部 PCM 编码：原生 S32/S24/U8 会话不得静默退回直通。
+TEST(StorePlaybackStageTest, RateControlSupportsAllPcmEncodings)
+{
+    constexpr std::uint32_t kFrames = 96;
+    constexpr std::uint32_t kPacketUs = 2000;
+    const std::pair<aqua::audio::AudioEncoding, std::uint32_t> encodings[] {
+        { aqua::audio::AudioEncoding::PCM_F32LE, 4 },
+        { aqua::audio::AudioEncoding::PCM_S16LE, 2 },
+        { aqua::audio::AudioEncoding::PCM_S24LE, 3 },
+        { aqua::audio::AudioEncoding::PCM_S32LE, 4 },
+        { aqua::audio::AudioEncoding::PCM_U8, 1 },
+    };
+    for (const auto& [encoding, frame_bytes] : encodings) {
+        SCOPED_TRACE(static_cast<int>(encoding));
+        PlayoutPolicyConfig policy;
+        policy.initial_target_ms = 6 * 2.0;
+        auto created = PlayoutController::create(64, kFrames, frame_bytes,
+            std::byte { }, policy, encoding);
+        ASSERT_TRUE(created.has_value());
+        auto& controller = **created;
+
+        for (std::uint64_t seq = 0; seq < 16; ++seq) {
+            std::vector<std::byte> payload(static_cast<std::size_t>(kFrames) * frame_bytes);
+            for (std::size_t i = 0; i < payload.size(); ++i) {
+                payload[i] = static_cast<std::byte>((seq * 31 + i * 7) & 0xFF);
+            }
+            ASSERT_EQ(controller.push(seq, seq * kFrames,
+                          static_cast<std::uint32_t>(1000u + seq * kFrames), 0x1u,
+                          aqua::net::kRtpPayloadTypePcm, payload,
+                          seq * static_cast<std::uint64_t>(kPacketUs) * 1000ull),
+                aqua::net::PacketStorePushResult::Accepted);
+        }
+
+        StorePlaybackConfig config;
+        config.frame_bytes = frame_bytes;
+        config.channels = 1;
+        config.encoding = encoding;
+        config.packet_ms = 2.0;
+        config.sample_rate = 48000;
+        config.rate_control = true;
+        config.actuator = aqua::audio::RateActuatorConfig { };
+        config.max_frames = 256;
+        StorePlaybackStage stage;
+        ASSERT_TRUE(stage.configure(controller, config));
+
+        std::vector<std::byte> out(256 * frame_bytes);
+        for (int i = 0; i < 8; ++i) {
+            const auto result = stage.pull(out,
+                static_cast<std::uint64_t>(i + 1) * 10'000'000ull);
+            EXPECT_EQ(result.frames_filled, 256u);
+            EXPECT_TRUE(std::isfinite(stage.last_ratio()));
+        }
+        EXPECT_EQ(stage.scratch_overflows(), 0u);
+    }
+}

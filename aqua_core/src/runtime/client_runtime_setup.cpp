@@ -165,19 +165,11 @@ std::expected<void, std::string> ClientRuntime::setup_playback(
             1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate)));
     }
     // ---- 连续速率执行器 ----
-    // 重采样器只支持 f32 / s16 的 PCM 字节；会话编码是 s24/s32/u8 时禁用（调试日志
-    // 会说明）。注意这里的 format 是**会话格式**：Opus 会话的 ack.format 也是
-    // s16/f32，所以速率执行在"解码后的 PCM 域"对 Opus 同样生效
-    // （doc/client_playback.md §6.4 的顺序契约：速率在解码/掩盖之后、格式映射之前）。
+    // 重采样器在解码后的会话 PCM 域工作，支持全部 PCM 编码（F32/S16/S24/S32/U8）；
+    // 速率在"解码/掩盖之后、格式映射之前"执行（doc/client_playback.md §6.4 的顺序契约）。
     const auto rate_control_enabled = config_.playout_rate_control
-        && config_.playout_rate_actuator.enabled
-        && (format.encoding == audio::AudioEncoding::PCM_F32LE
-            || format.encoding == audio::AudioEncoding::PCM_S16LE);
+        && config_.playout_rate_actuator.enabled;
     rate_control_active_.store(rate_control_enabled, std::memory_order_relaxed);
-    if (config_.playout_rate_control && !rate_control_enabled) {
-        log_warn_fmt("event=client.rate_control_disabled reason=unsupported_encoding encoding={}",
-            static_cast<int>(format.encoding));
-    }
     packet_ms_ = 1000.0 * static_cast<double>(frame_count) / static_cast<double>(format.sample_rate);
     log_debug_fmt("event=client.rate_control state={} requested={} encoding={} packet_ms={:.3f}",
         rate_control_enabled ? "enabled" : "disabled", config_.playout_rate_control,

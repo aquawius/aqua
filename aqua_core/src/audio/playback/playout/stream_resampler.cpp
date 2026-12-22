@@ -1,5 +1,7 @@
 #include "aqua/audio/playback/playout/stream_resampler.h"
 
+#include "audio/format/pcm_sample_codec.h"
+
 #include <algorithm>
 #include <cmath>
 
@@ -123,6 +125,33 @@ void StreamResampler::push_s16(std::span<const std::int16_t> in, std::uint32_t f
     size_ += static_cast<std::uint32_t>(n / channels_); // 同上：只记实际拷入的整帧
 }
 
+void StreamResampler::push_pcm(std::span<const std::byte> in, std::uint32_t frames,
+    AudioEncoding encoding) noexcept
+{
+    const auto bytes_per_sample = pcm_bytes_per_sample(encoding);
+    if (channels_ == 0 || frames == 0 || bytes_per_sample == 0) {
+        return;
+    }
+    const auto frame_bytes = static_cast<std::size_t>(bytes_per_sample) * channels_;
+    const auto available_frames = static_cast<std::uint32_t>(in.size() / frame_bytes);
+    const auto count_frames = std::min(frames, available_frames);
+    if (count_frames == 0) return;
+    const auto need = static_cast<std::size_t>(size_ + count_frames) * channels_;
+    if (preallocated_ && need > buffer_.capacity()) {
+        capacity_overflows_.fetch_add(1, std::memory_order_relaxed);
+        return;
+    }
+    if (buffer_.size() < need) {
+        buffer_.resize(need);
+    }
+    const auto count = static_cast<std::size_t>(count_frames) * channels_;
+    auto* dst = buffer_.data() + static_cast<std::size_t>(size_) * channels_;
+    for (std::size_t i = 0; i < count; ++i) {
+        dst[i] = pcm_decode_sample(in.data() + i * bytes_per_sample, encoding);
+    }
+    size_ += count_frames;
+}
+
 void StreamResampler::pull_f32(std::span<float> out, std::uint32_t out_frames, double ratio) noexcept
 {
     if (channels_ == 0 || out_frames == 0) {
@@ -236,6 +265,34 @@ void StreamResampler::pull_s16(std::span<std::int16_t> out, std::uint32_t out_fr
     for (std::size_t i = 0; i < out_count; ++i) {
         const float clamped = std::clamp(float_scratch_[i], -1.0F, 1.0F);
         out[i] = static_cast<std::int16_t>(std::lround(clamped * 32767.0F));
+    }
+}
+
+void StreamResampler::pull_pcm(std::span<std::byte> out, std::uint32_t out_frames,
+    double ratio, AudioEncoding encoding) noexcept
+{
+    const auto bytes_per_sample = pcm_bytes_per_sample(encoding);
+    if (channels_ == 0 || out_frames == 0 || bytes_per_sample == 0) {
+        return;
+    }
+    out_frames = std::min(out_frames, kMaxFramesPerProcess);
+    const std::size_t out_count = static_cast<std::size_t>(out_frames) * channels_;
+    const std::size_t out_bytes = out_count * bytes_per_sample;
+    if (out.size() < out_bytes) {
+        return;
+    }
+    if (preallocated_ && out_count > float_scratch_.capacity()) {
+        capacity_overflows_.fetch_add(1, std::memory_order_relaxed);
+        const auto silence = encoding == AudioEncoding::PCM_U8 ? std::byte { 0x80 } : std::byte { };
+        std::fill_n(out.begin(), out_bytes, silence);
+        return;
+    }
+    if (float_scratch_.size() < out_count) {
+        float_scratch_.resize(out_count);
+    }
+    pull_f32(std::span<float>(float_scratch_.data(), out_count), out_frames, ratio);
+    for (std::size_t i = 0; i < out_count; ++i) {
+        pcm_encode_sample(out.data() + i * bytes_per_sample, encoding, float_scratch_[i]);
     }
 }
 

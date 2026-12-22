@@ -62,7 +62,9 @@ ctest --preset linux-x64-debug
 
 SSH 中找不到设备时，先检查是否为运行 PipeWire 的同一用户，以及 `XDG_RUNTIME_DIR` 和用户会话服务是否可用。
 不要默认以 root 运行。可用 `systemctl --user status pipewire wireplumber` 和 `wpctl status` 检查会话。
-GUI 还需要可用的桌面显示会话。设备权限由登录会话和发行版策略管理。
+GUI 还需要可用的桌面显示会话（Wayland 或 X11）。中文界面需要系统安装 Noto CJK、Source Han Sans 或文泉驿
+字体；候选路径全部缺失时 GUI 会退回内置 ASCII 字体（日志有 `font: no candidate font found` 提示）。
+设备权限由登录会话和发行版策略管理。
 
 ## 发布兼容性
 

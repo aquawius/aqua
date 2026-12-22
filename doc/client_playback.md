@@ -495,7 +495,7 @@ P。它不修缺口/丢包，也不移动播放头。
 - `want = k × ratio` 的平滑积分（`accum_ += k × ratio`，取整后消费）；这避免用
   `frames_needed()` 的缓冲余量做输入（后者会带来约 0.9% 的消费抖动，比要修的时钟差还大）。
 - `StreamResampler` 是 Catmull-Rom 三次插值的 **流式**分数重采样器，跨 pull 保持相位与历史； ±300ppm 内带内失真远低于可闻阈值（±1%
-  旧实测约 −60dB）。只支持 f32/s16；其他编码退回直通（`rate_control=false`）。
+  旧实测约 −60dB）。支持全部 PCM 编码（F32/S16/S24/S32/U8，内部统一为 float 域，按会话编码推入/拉出）。
 - scratch 在 configure 期按 `ceil(max_frames × (1 + max_ratio)) + 2` 帧预分配；RT 路径不扩容。需求超出 scratch
   属契约违例：退回直通并计 `scratch_overflows`，绝不扩容。
 - 速率路径每拍交付恰好 k 帧（重采样器补齐）；直通路径 `frames_filled` 就是 controller 报告值。

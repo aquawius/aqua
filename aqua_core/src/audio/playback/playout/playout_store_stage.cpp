@@ -1,5 +1,6 @@
 #include "aqua/audio/playback/playout/playout_store_stage.h"
 #include "aqua/audio/playback/playout/playout_controller.h"
+#include "audio/format/pcm_sample_codec.h"
 #include "aqua/util/steady_time.h"
 
 #include <algorithm>
@@ -38,14 +39,12 @@ bool StorePlaybackStage::configure(PlayoutController& controller,
         || config.max_frames > StreamResampler::kMaxFramesPerProcess) {
         return false;
     }
+    if (static_cast<std::uint64_t>(pcm_bytes_per_sample(config.encoding)) * config.channels
+        != config.frame_bytes) {
+        return false;
+    }
     controller_ = &controller;
     config_ = config;
-    // 速率路径只在 f32/s16 上实现；别的编码必须退回直通，否则 s24/s32/u8 会被
-    // 当成 s16 送进重采样器（整块样本被按错误宽度解释）。
-    if (config_.rate_control && config_.encoding != AudioEncoding::PCM_F32LE
-        && config_.encoding != AudioEncoding::PCM_S16LE) {
-        config_.rate_control = false;
-    }
     actuator_.set_config(config_.actuator);
     actuator_.reset();
     // configure 期（控制线程）按最坏界预分配重采样器内部缓冲，
@@ -246,12 +245,15 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
                 std::span<const float>(reinterpret_cast<const float*>(scratch_.data()),
                     static_cast<std::size_t>(want) * config_.channels),
                 want);
-        } else {
+        } else if (config_.encoding == AudioEncoding::PCM_S16LE) {
             resampler_.push_s16(
                 std::span<const std::int16_t>(
                     reinterpret_cast<const std::int16_t*>(scratch_.data()),
                     static_cast<std::size_t>(want) * config_.channels),
                 want);
+        } else {
+            resampler_.push_pcm(std::span<const std::byte>(scratch_.data(), bytes),
+                want, config_.encoding);
         }
     }
     if (config_.encoding == AudioEncoding::PCM_F32LE) {
@@ -259,11 +261,13 @@ StorePlaybackResult StorePlaybackStage::pull(std::span<std::byte> output,
             std::span<float>(reinterpret_cast<float*>(output.data()),
                 static_cast<std::size_t>(k) * config_.channels),
             k, ratio);
-    } else {
+    } else if (config_.encoding == AudioEncoding::PCM_S16LE) {
         resampler_.pull_s16(
             std::span<std::int16_t>(reinterpret_cast<std::int16_t*>(output.data()),
                 static_cast<std::size_t>(k) * config_.channels),
             k, ratio);
+    } else {
+        resampler_.pull_pcm(output, k, ratio, config_.encoding);
     }
     // 速率路径必然交付 k 帧（重采样器补齐），与上面的 passthrough 语义不同，
     // 这一点在头文件里写明。
