@@ -18,8 +18,8 @@ PipeWire 会话管理器决定，建议使用 WirePlumber。指定设备时使�
   `--list-devices` 显示该格式；节点全部 `EnumFormat` 对象合并为独立能力组合参与校验。节点未暴露可解析能力时
   回退 `F32/2ch/48k` 并告警。
 - 采集按设备原生格式严格打开：请求格式（encoding / channels / sample_rate）必须落在目标节点 `EnumFormat`
-  支持集合内，否则返回 `FormatUnsupported`；流设置 `stream.dont-remix = true`，不把不支持格式交给 PipeWire
-  图转换。设备切换同样要求新候选支持钉死的会话格式，不支持按既有候选链失败。
+  支持集合内，否则返回 `FormatUnsupported`；流设置 `stream.dont-remix = true` 禁止通道重混，并在交给
+  PipeWire 前先做能力校验。设备切换同样要求新候选支持钉死的会话格式，不支持按既有候选链失败。
 - 播放继续按会话格式打开，由 PipeWire graph 做必要的格式/采样率/声道转换；这是客户端侧唯一可能的转换。
 - `--request-audio-*` 是高级的显式会话格式覆盖，保留成组校验语义；设备不支持时直接 `FormatUnsupported`。
   绝大部分场景应省略，使用设备默认格式。
@@ -40,6 +40,9 @@ PipeWire 会话管理器决定，建议使用 WirePlumber。指定设备时使�
   会话、流协商、播放窗口、掩盖、速率控制（含 S16/S24/S32/F32/U8 PCM 会话）与设备切换逻辑全部复用 core。
 - **格式与编码**：严格原生采集（默认取设备节点 `EnumFormat` 默认格式）、Opus 原生采集位深归一化与服务端 SRC、
   播放侧由 PipeWire graph 做必要转换；显式 `--request-audio-*` 在设备不支持时返回 `FormatUnsupported`。
+  默认编码为 PCM 且设备默认编码不是 s16/f32（如 S32）时，会话按原生 PCM 运行，次级 Opus 会被自动禁用并打
+  `server.codec_connection_disabled`；需要 Opus 会话时请设 `--default-codec opus`（采集端会归一化为 F32）或显式选择
+  s16/f32 会话格式。
 - **设备生命周期**：pinned 采集设备消失严格进入 Fatal（server 退出）；pinned 播放设备消失由 PlaybackManager
   候选链回退系统默认，设备以同名节点回归后按 sticky 意图自动切回；跟随系统默认的输出/loopback 设备变化会触发
   重启跟随（候选格式不兼容时按既有策略回落 previous）。
@@ -57,7 +60,8 @@ PipeWire 会话管理器决定，建议使用 WirePlumber。指定设备时使�
 
 需要支持 C++23 的编译器、CMake 4.2+、Ninja、pkg-config、vcpkg 和系统 PipeWire 开发文件。
 项目的音频编解码、网络、测试和 GUI 依赖由 vcpkg manifest 安装。PipeWire 的头文件和链接库来自系统的
-`libpipewire-0.3`，可用 `pkg-config --modversion libpipewire-0.3` 检查。SDL 的图形后端还需要发行版对应的
+`libpipewire-0.3`，可用 `pkg-config --modversion libpipewire-0.3` 检查；代码使用 PipeWire 1.0.x 可用的 API，
+兼容 Ubuntu 24.04 的 1.0.x 与较新的 1.6.x。SDL 的图形后端还需要发行版对应的
 X11、Wayland 和图形开发库。Arch 上可通过 pacman 安装系统开发工具和 PipeWire，保留 vcpkg 管理项目依赖。
 
 在运行 CMake 的 shell 中设置 `VCPKG_ROOT`。Fish 可用 `set -gx VCPKG_ROOT /实际路径/vcpkg`，Bash 可用

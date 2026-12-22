@@ -213,13 +213,24 @@ private:
             auto& target = sink ? self.default_sink_ : self.default_source_;
             target.clear();
             if (value != nullptr) {
+                // Use the 1.0.x-compatible tokenizer API: spa_json_begin_object /
+                // spa_json_object_find only exist in newer PipeWire headers, while
+                // Ubuntu 24.04 ships PipeWire 1.0.x.
                 spa_json object;
-                const char* token = nullptr;
-                if (spa_json_begin_object(&object, value, std::char_traits<char>::length(value)) > 0) {
-                    const int length = spa_json_object_find(&object, "name", &token);
-                    if (length > 0) {
+                spa_json_init(&object, value, std::char_traits<char>::length(value));
+                spa_json members;
+                if (spa_json_enter_object(&object, &members) > 0) {
+                    char member_key[64];
+                    while (spa_json_get_string(&members, member_key, sizeof(member_key)) > 0) {
+                        const char* token = nullptr;
+                        const int length = spa_json_next(&members, &token);
+                        if (length <= 0) break;
+                        if (std::string_view(member_key) != "name") continue;
                         char decoded[4096];
-                        if (spa_json_parse_stringn(token, length, decoded, sizeof(decoded)) >= 0) target = decoded;
+                        if (spa_json_parse_stringn(token, length, decoded, sizeof(decoded)) >= 0) {
+                            target = decoded;
+                        }
+                        break;
                     }
                 }
             }
@@ -402,7 +413,7 @@ std::expected<bool, AudioError> PipeWireAudioDeviceManager::supports_format(
     if (!snapshots) return std::unexpected(snapshots.error());
     const auto it = std::find_if(snapshots->begin(), snapshots->end(),
         [&](const DeviceSnapshot& entry) { return entry.device.id == device_id; });
-    if (it == snapshots->end()) return false;
+    if (it == snapshots->end()) return std::unexpected(AudioError::DeviceNotFound);
     return it->caps.supports(format);
 }
 

@@ -280,10 +280,10 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
         if (result.count("log-file") != 0) {
             log_file = result["log-file"].as<std::string>();
         }
-        // 回放设备 I/O 粒度（采样帧）。0 = 取设备允许的最小周期（最低延迟）。
+        // 回放设备 I/O 粒度（采样帧）。0 = 后端默认低延迟（WASAPI 最小周期；
+        // PipeWire 约 5ms 向上取整到 2 的幂；AAudio 自选）。
         // 这是**音频层**缓冲，与链路层每包帧数 F（由 MTU 预算决定、由 Server 下发）
         // 无关；两者只在几何地板 ceil(本值 / F) + 1 处交汇（见 playback.config.h）。
-        // 折算交给后端：WASAPI 取最接近的 fundamental 倍数并钳到 [min, max]。
         config.playback.frames_per_buffer = result["device-buffer-frames"].as<std::uint32_t>();
 
         // 端点缓冲水位（引擎周期倍数）。<=0 = 灌满旧行为；>0 由后端钳到 [1周期, buffer]。

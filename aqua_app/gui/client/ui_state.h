@@ -141,7 +141,7 @@ struct UiState {
     double endpoint_padding_periods = 1.5; // WASAPI 端点水位（引擎周期倍数；<=0 表示 灌满）
     bool playout_concealment = true;      // 掩盖总开关（PCM/Opus；关 = 缺帧直接静音）
     bool playout_splice = true;           // 拼接 crossfade（关 = 硬拼接）
-    int playback_buffer_frames = 0;       // 回放设备 I/O 粒度（帧；0 表示设备最小周期）
+    int playback_buffer_frames = 0;       // 回放设备 I/O 粒度（帧；0 表示后端默认低延迟）
     bool auto_reconnect = true;    // 断线自动重连（设置 → 连接；会话层读取）
     int reconnect_delay_s = 3;     // 自动重连间隔秒数（1–10；会话层读取）
 

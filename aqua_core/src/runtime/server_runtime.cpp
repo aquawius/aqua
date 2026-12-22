@@ -505,6 +505,7 @@ bool ServerRuntime::start_impl()
         }
         capture_manager_ = std::make_unique<audio::CaptureManager>(*device_mgr_);
     }
+    capture_manager_events_.store(capture_manager_.get(), std::memory_order_release);
     log_debug("event=server.capture_manager_created");
     if (!capture_manager_->available()) {
         log_error("event=server.start_failed reason=capture_backend_unavailable");
@@ -825,6 +826,7 @@ void ServerRuntime::stop_locked() noexcept
     if (capture_manager_) {
         log_debug("event=server.capture_stop");
         capture_manager_->stop();
+        capture_manager_events_.store(nullptr, std::memory_order_release);
     }
     sessions_->clear();
     enter_stopped();

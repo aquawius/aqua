@@ -65,7 +65,7 @@ struct SessionConfig {
     bool playout_rate_control = true;      // 连续速率执行器（--disable-rate-control 的反向）
     bool playout_concealment = true;       // 掩盖总开关（关 = 缺帧直接静音）
     bool playout_splice = true;            // 关 = 整包硬拼接
-    int playback_buffer_frames = 0;        // 回放设备 I/O 粒度（0 表示设备最小周期）
+    int playback_buffer_frames = 0;        // 回放设备 I/O 粒度（0 表示后端默认低延迟）
     double endpoint_padding_periods = 1.5; // WASAPI 端点水位（引擎周期倍数；<=0 表示灌满）
 };
 

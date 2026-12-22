@@ -292,7 +292,8 @@ ParseOutcome parse_server_cli(int argc, char** argv, runtime::ServerRuntimeConfi
                 if (!resolved) {
                     const char* expected = direction == audio::AudioDeviceDirection::INPUT ? "INPUT" : "OUTPUT (loopback)";
                     std::cerr << "invalid --capture-device: cannot resolve the specified " << expected
-                              << " capture endpoint (device may not exist or has the wrong direction)\n";
+                              << " capture endpoint: " << audio::audio_error_name(resolved.error())
+                              << " (device may not exist, be unavailable, or have the wrong direction)\n";
                     return ParseOutcome::Error;
                 }
             }

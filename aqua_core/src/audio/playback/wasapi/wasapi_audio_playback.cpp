@@ -580,6 +580,16 @@ void WasapiAudioPlayback::audio_thread_main_impl(
                 "event=playback.client3_init_failed backend=wasapi err={} fallback=legacy",
                 hresult_hex(hr));
             use_client3 = false;
+            // Legacy Initialize() uses the engine default period, not the
+            // rejected IAudioClient3 request. Clear the selected period and
+            // the client3-only bounds so padding falls back to fill-buffer and
+            // diagnostics do not report a period that was never applied.
+            period_frames = 0;
+            fundamental_period = 0;
+            default_period_frames = 0;
+            min_period_frames = 0;
+            max_period_frames = 0;
+            fundamental_period_frames = 0;
 
             WAVEFORMATEX* raw_closest = nullptr;
             const HRESULT support_hr = audio_client->IsFormatSupported(

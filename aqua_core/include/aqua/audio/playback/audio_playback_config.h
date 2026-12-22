@@ -25,10 +25,10 @@ struct AudioPlaybackConfig {
     // 回放不做转换，转换（如需）由上层在喂给回调之前完成。
     AudioFormat format;
 
-    // ClientRuntime 的 PlaybackFormatStage 在 WASAPI 启动前已按 endpoint mix format
-    // 配置时设为 true。PlaybackManager 每次尝试 route candidate 都要求该 endpoint
-    // 的完整 AudioFormat 与 format 精确一致，避免切到不同几何后 callback 仍按旧格式
-    // 解释 output。其他调用方保持 false（原有行为）；AAudio 当前不做 endpoint 预查询。
+    // 历史 PlaybackFormatStage 的严格端点几何检查开关。当前生产装配把它固定为
+    // false（会话格式直接交给后端，由后端/系统完成格式映射），保留字段供旧调用方
+    // 与测试使用；为 true 时 PlaybackManager 每次候选切换都要求 endpoint 默认格式
+    // 与 format 精确一致，避免 callback 按旧几何解释 output。
     bool require_endpoint_format_match = false;
 
     // 请求的缓冲大小（帧；所有声道合计的一组 sample frame）。
@@ -45,6 +45,9 @@ struct AudioPlaybackConfig {
     //     size 由 AAudio 决定且可小于容量。低延迟模式下后端另把实际 buffer size
     //     收到 2 个 burst（`AAudioStream_setBufferSizeInFrames`），避免系统给 50ms+
     //     的默认缓冲；请求失败只记日志，不打断流。
+    //   - PipeWire：0（默认）= 请求约 5ms 并向上取整到 2 的幂（由 node.latency
+    //     交给 WirePlumber 按图量子取整）；非 0 透传请求值（钳到 [16, sample_rate]）。
+    //     实际回调帧数以 stream_info().frames_per_burst 为准。
     //
     // ⚠️ 这是**音频设备 I/O 粒度**，与链路层每包帧数 F 不是一回事：F 由 MTU
     // 预算（1400B payload）与 5ms 时长上限决定，属于**网络分包**粒度。两者唯一

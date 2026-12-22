@@ -705,7 +705,7 @@ void draw_stats_tab(const UiState& s)
         // 策略开关。
         const char* rate_state = s.demo ? (s.playout_rate_control ? "开" : "关")
                                         : (s.session.rate_control_active ? "开"
-                                                                         : (s.playout_rate_control ? "关（编码不支持）" : "关"));
+                                                                         : (s.playout_rate_control ? "关（执行器关闭）" : "关"));
         stat_row(s, "速率控制", text(std::string(rate_state)));
         stat_row(s, "掩盖", text(std::string(s.playout_concealment ? "开" : "关")));
         stat_row(s, "拼接", text(std::string(s.playout_splice ? "开" : "关")));

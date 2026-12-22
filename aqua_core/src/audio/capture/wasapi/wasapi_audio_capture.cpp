@@ -522,7 +522,11 @@ void WasapiAudioCapture::audio_thread_main_impl(
         // 不改变会话格式语义。此差异是设计决定，不要"顺手统一"。
         if (support_hr != S_OK) {
             log_error_fmt("event=capture.start_failed backend=wasapi stage=format_check err={}", hresult_hex(support_hr));
-            signal_start_state(start_state, support_hr == AUDCLNT_E_UNSUPPORTED_FORMAT ? AudioError::FormatUnsupported : map_start_hresult(support_hr));
+            const auto format_error = (support_hr == S_FALSE
+                                          || support_hr == AUDCLNT_E_UNSUPPORTED_FORMAT)
+                ? AudioError::FormatUnsupported
+                : map_start_hresult(support_hr);
+            signal_start_state(start_state, format_error);
             return;
         }
     }

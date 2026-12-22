@@ -205,6 +205,11 @@ private:
     // 默认设备变化时按候选链重建采集端点，会话与时间线不受影响。
     // start() 内创建（晚于 device_mgr_）；stop_locked 停止。
     std::unique_ptr<audio::CaptureManager> capture_manager_;
+    // 音频后端事件回调不能取 lifecycle_mutex_：回调线程可能正阻塞在
+    // pw_thread_loop_lock()/event join 的 stop 路径上，锁序反转会死锁。
+    // 事件回调只通过该原子指针读取 manager->state()；指针在 capture start 前
+    // 发布、stop 完成后清空，manager 生命周期由 start/stop 串行化保证。
+    std::atomic<audio::CaptureManager*> capture_manager_events_ { nullptr };
     // TEST ONLY：由 tests/support/runtime_test_access.h 在 start() 前注入，move 进 capture_manager_ 后为空。
     std::unique_ptr<audio::CaptureManager> test_capture_;
     // Capture device is resolved exactly once during construction, but ONLY for
