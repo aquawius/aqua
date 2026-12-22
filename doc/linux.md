@@ -12,8 +12,11 @@ PipeWire 会话管理器决定，建议使用 WirePlumber。指定设备时使�
 - 钉住的采集设备是严格语义：启动期解析失败直接拒绝，运行期节点消失上报 `DeviceDisconnected`，采集管理器候选链
   耗尽后进入 Fatal，绝不改采默认或其他设备。播放端的钉住设备不可用时由 PlaybackManager 按既有候选链回退到系统
   默认，并在设备回归后按 sticky 意图自动切回。
+- 每个流启动时都会解析出一个具体端点并用 `target.object + node.dont-fallback + node.dont-reconnect` 绑定；
+  跟随系统默认时的后续默认变化由 CaptureManager / PlaybackManager 的轮询与重启事务处理，不依赖流自动换端。
 - 默认采集格式来自目标设备节点的 `SPA_PARAM_EnumFormat` 默认值（本机硬件设备默认是 `S32LE/2ch/48000`），
-  `--list-devices` 显示该格式；节点未暴露可解析能力时回退 `F32/2ch/48k` 并告警。
+  `--list-devices` 显示该格式；节点全部 `EnumFormat` 对象合并为独立能力组合参与校验。节点未暴露可解析能力时
+  回退 `F32/2ch/48k` 并告警。
 - 采集按设备原生格式严格打开：请求格式（encoding / channels / sample_rate）必须落在目标节点 `EnumFormat`
   支持集合内，否则返回 `FormatUnsupported`；流设置 `stream.dont-remix = true`，不把不支持格式交给 PipeWire
   图转换。设备切换同样要求新候选支持钉死的会话格式，不支持按既有候选链失败。
@@ -27,9 +30,9 @@ PipeWire 会话管理器决定，建议使用 WirePlumber。指定设备时使�
 - 采集与播放通过 `node.latency` 请求设备 I/O 粒度。`--device-buffer-frames 0`（默认）请求约 5ms 并向上取整到
   2 的幂（48 kHz 为 256 帧），非 0 时透传请求值；WirePlumber 会按图量子取整，实际回调帧数以诊断的
   `packet_frames` / `callback_frames` 为准。
-- 采集空闲检测运行在流的数据循环上：连续 40ms 没有真实 buffer 后上报 Quiescent 并按 20ms 节奏发出
-  `TimelineTick`，恢复时携带按墙钟折算的 `gap_frames`。流进入 ERROR / 非主动 UNCONNECTED，或收到 core error，
-  都会走既有设备丢失事件路径。
+- 采集空闲检测运行在流的数据循环上（定时器通过 data loop invoke 创建/销毁）：从启动基线起连续 40ms 没有真实
+  buffer 后上报 Quiescent 并按 20ms 节奏发出 `TimelineTick`，恢复时携带按墙钟折算的 `gap_frames`。
+  流进入 ERROR / 非主动 UNCONNECTED，或收到 core error，都会走既有设备丢失事件路径。
 
 ## 构建
 
@@ -57,8 +60,9 @@ ctest --preset linux-x64-debug
 ## 运行与排障
 
 在登录桌面的用户会话中运行。先确认 `wpctl status` 能看到设备，再运行 `aqua_server_cli --list-devices` 或
-`aqua_client_cli --list-devices`。启动服务端后，使用 `aqua_client_cli --server-ip <服务端地址>` 连接。
-服务端可用 `--capture-source loopback` 或 `--capture-source input` 选择采集方向。
+`aqua_client_cli --list-devices`；PipeWire 会话不可用时设备枚举会写 stderr 并以退出码 1 失败。启动服务端后，使用
+`aqua_client_cli --server-ip <服务端地址>` 连接。服务端可用 `--capture-source loopback` 或 `--capture-source input`
+选择采集方向。
 
 SSH 中找不到设备时，先检查是否为运行 PipeWire 的同一用户，以及 `XDG_RUNTIME_DIR` 和用户会话服务是否可用。
 不要默认以 root 运行。可用 `systemctl --user status pipewire wireplumber` 和 `wpctl status` 检查会话。

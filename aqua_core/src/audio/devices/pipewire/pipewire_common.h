@@ -6,6 +6,16 @@
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/raw.h>
 
+#ifndef PW_KEY_TARGET_OBJECT
+#define PW_KEY_TARGET_OBJECT "target.object"
+#endif
+#ifndef PW_KEY_NODE_DONT_RECONNECT
+#define PW_KEY_NODE_DONT_RECONNECT "node.dont-reconnect"
+#endif
+#ifndef PW_KEY_STREAM_DONT_REMIX
+#define PW_KEY_STREAM_DONT_REMIX "stream.dont-remix"
+#endif
+
 #include <algorithm>
 #include <bit>
 #include <cstdint>

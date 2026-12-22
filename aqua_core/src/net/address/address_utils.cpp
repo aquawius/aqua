@@ -1,8 +1,28 @@
 #include "aqua/net/address/address_utils.h"
 
 #include <stdexcept>
+#include <string>
 
 namespace aqua::net {
+
+namespace {
+
+// Asio formats IPv6 scope IDs as interface names on some POSIX platforms and
+// as numeric indices on others. Keep the numeric form stable for logs/diffs.
+std::string format_normalized(const asio::ip::address& address)
+{
+    if (address.is_v6()) {
+        const auto v6 = address.to_v6();
+        if (v6.scope_id() != 0) {
+            auto bare = v6;
+            bare.scope_id(0);
+            return bare.to_string() + "%" + std::to_string(v6.scope_id());
+        }
+    }
+    return address.to_string();
+}
+
+} // namespace
 
 // 将主机规范化为规范的IP字面量，然后格式化为 host:port。
 // - IPv6 -> [地址]:端口（方括号用于区分冒号）
@@ -13,7 +33,7 @@ std::string format_host_port(const std::string& host, std::uint16_t port)
 {
     try {
         const auto address = parse_ip_address(host);
-        const std::string normalized = address.to_string();
+        const std::string normalized = format_normalized(address);
         if (address.is_v6()) {
             return "[" + normalized + "]:" + std::to_string(port);
         }

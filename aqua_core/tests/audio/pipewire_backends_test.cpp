@@ -170,7 +170,8 @@ TEST(PipeWireBackendTest, PlaybackStartStopCyclesStopCallbacks)
 {
     pipewire::PipeWireAudioDeviceManager devices;
     if (!pipewire_session_available(devices)) GTEST_SKIP() << "PipeWire session unavailable";
-    if (!devices.resolve(AudioDeviceDirection::OUTPUT, std::nullopt).has_value()) {
+    const auto resolved = devices.resolve(AudioDeviceDirection::OUTPUT, std::nullopt);
+    if (!resolved) {
         GTEST_SKIP() << "No default output device";
     }
 
@@ -186,6 +187,10 @@ TEST(PipeWireBackendTest, PlaybackStartStopCyclesStopCallbacks)
                 return 0;
             });
         ASSERT_TRUE(started.has_value()) << (started ? "ok" : audio_error_name(started.error()));
+        const auto info = playback.stream_info();
+        EXPECT_EQ(info.device_id, resolved->id);
+        EXPECT_EQ(info.sample_rate, config.format.sample_rate);
+        EXPECT_EQ(info.channels, config.format.channels);
         ASSERT_TRUE(wait_until([&callbacks] { return callbacks.load(std::memory_order_relaxed) > 0; }, 2s));
         playback.stop();
         const auto after_stop = callbacks.load(std::memory_order_acquire);

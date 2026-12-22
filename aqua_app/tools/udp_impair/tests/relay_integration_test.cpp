@@ -8,7 +8,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <chrono>
+#include <climits>
 #include <cstdint>
 #include <cstdlib>
 #include <cmath>
@@ -19,6 +21,10 @@
 #include <string>
 #include <thread>
 #include <vector>
+
+#ifndef _WIN32
+#include <poll.h>
+#endif
 
 namespace {
 
@@ -63,6 +69,35 @@ void set_recv_timeout(Socket& s, unsigned ms)
     ::setsockopt(s.native_handle(), SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof(tv));
 #endif
 }
+
+#ifndef _WIN32
+// Asio 在 Linux 上把阻塞 recv 的 EAGAIN 当作 would_block 并无限 poll，从而绕过
+// SO_RCVTIMEO；Linux 测试用显式 poll 等可读后再做阻塞 recv，保持 Windows 路径不变。
+template <typename Socket>
+bool wait_socket_readable(Socket& s, std::chrono::milliseconds timeout)
+{
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        const auto now = std::chrono::steady_clock::now();
+        const auto remaining = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - now).count();
+        if (remaining <= 0) {
+            // Still poll once with 0 to catch data that arrived at the deadline.
+            if (now > deadline) return false;
+        }
+        pollfd pfd { };
+        pfd.fd = s.native_handle();
+        pfd.events = POLLIN;
+        const int timeout_ms = remaining <= 0
+            ? 0
+            : (remaining > INT_MAX ? INT_MAX : static_cast<int>(remaining));
+        const int result = ::poll(&pfd, 1, timeout_ms);
+        if (result > 0) return true;
+        if (result == 0) return false;
+        if (result < 0 && errno == EINTR) continue;
+        return false;
+    }
+}
+#endif
 
 TEST(RelayTimingTest, ExtremeFiniteDurationsSaturateWithoutChronoOverflow)
 {
@@ -109,6 +144,11 @@ struct ProxyFixture : ::testing::Test {
     {
         s.non_blocking(false);
         set_recv_timeout(s, static_cast<unsigned>(timeout.count()));
+#ifndef _WIN32
+        if (!wait_socket_readable(s, timeout)) {
+            return std::nullopt;
+        }
+#endif
         std::array<std::uint8_t, 65536> buf { };
         udp::endpoint sender;
         asio::error_code ec;
@@ -151,6 +191,11 @@ struct ProxyFixture : ::testing::Test {
         set_recv_timeout(s, 3000);
         std::string acc;
         while (std::count(acc.begin(), acc.end(), '\n') < static_cast<long long>(expected_lines)) {
+#ifndef _WIN32
+            if (!wait_socket_readable(s, 3000ms)) {
+                break;
+            }
+#endif
             std::array<char, 4096> buf { };
             ec.clear();
             const std::size_t n = s.read_some(asio::buffer(buf), ec);

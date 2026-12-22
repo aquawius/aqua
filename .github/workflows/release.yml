@@ -181,6 +181,35 @@ jobs:
         with:
           ref: ${{ github.sha }}
 
+      - name: Verify release tag commit
+        run: |
+          git fetch --no-tags --depth=1 origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
+          tag_commit=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
+          head_commit=$(git rev-parse HEAD)
+          if [ "$tag_commit" != "$head_commit" ]; then
+            echo "Checked-out HEAD '$head_commit' does not match release tag '$RELEASE_TAG' ('$tag_commit'). For workflow_dispatch, select the tagged commit as the workflow ref."
+            exit 1
+          fi
+
+      - name: Read and verify version
+        id: version
+        run: |
+          version=$(sed -n 's/.*set(AQUA_VERSION "\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\)").*/\1/p' CMakeLists.txt | head -n1)
+          if [ -z "$version" ]; then
+            echo "AQUA_VERSION not found in CMakeLists.txt."
+            exit 1
+          fi
+          vcpkg_version=$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["version"])')
+          if ! [[ "$vcpkg_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "vcpkg.json version '$vcpkg_version' is not pure x.y.z."
+            exit 1
+          fi
+          if [ "$RELEASE_TAG" != "v$version" ] || [ "$vcpkg_version" != "$version" ]; then
+            echo "Tag '$RELEASE_TAG', AQUA_VERSION 'v$version', and vcpkg.json version 'v$vcpkg_version' must all match."
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
       - name: Install system dependencies
         run: |
           sudo apt-get update
@@ -214,7 +243,7 @@ jobs:
 
       - name: Package and check
         run: |
-          version=${RELEASE_TAG#v}
+          version=${{ steps.version.outputs.version }}
           dist="aqua-$version-linux-x64"
           mkdir -p "$dist/bin" "$dist/licenses" "$dist/abi" release-assets
           for binary in aqua_server_cli aqua_client_cli aqua_server_gui aqua_client_gui; do
@@ -567,6 +596,7 @@ jobs:
             release-assets/*.zip
             release-assets/*.apk
             release-assets/*.tar.gz
+            release-assets/SHA256SUMS-*
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3.0.6

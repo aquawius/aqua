@@ -6,7 +6,7 @@
 基线：`0.5.0`（`CMakeLists.txt` 的 `AQUA_VERSION`，与 `vcpkg.json` 同步），最新 tag `v0.5.0`，
 当前开发分支 `master`（`clean-refactor` 线的收口已合入）。控制面协议为 v1。
 
-文档迁移已完成：正式文档集中在仓库根 `doc/`（17 份），旧文档树、根构建指南与设计草稿已删除。
+文档迁移已完成：正式文档集中在仓库根 `doc/`（18 份，含 Linux/PipeWire 说明），旧文档树、根构建指南与设计草稿已删除。
 
 ## 1. 产品定义与三条口径
 
@@ -236,7 +236,7 @@ Client；每个客户端流可以有自己的 codec（PCM/Opus）与打包时长
 | P5 输出侧 headline  | 未启动             | 与 miss 无关；clean 段 arr2spk ≤25ms                                                         |
 | P6 会话韧性         | 可选，未启动       | App/GUI 层新建会话 + 重连编排                                                                |
 | Android v1 真机验收 | 未启动             | 流协商接受度、PCM/Opus、重连、设备切换只能真机确认；见 [known_issues.md](known_issues.md) §7 |
-| 文档迁移            | 已完成             | 本目录 17 份文档；旧文档树、根构建指南与设计草稿已删除                                       |
+| 文档迁移            | 已完成             | 本目录 18 份文档（含 linux.md）；旧文档树、根构建指南与设计草稿已删除                          |
 | 根文档收薄          | 已完成             | 根 README/README_zh 收薄为入口页，AGENT.md 指向本目录                                        |
 
 ## 10. 状态维护规则

@@ -34,8 +34,11 @@ TEST(AddressUtilsEdgeTest, FormatsIpv6ZoneIdentifierWithBrackets)
 TEST(AddressUtilsEdgeTest, AcceptsBracketedIpv6ZoneIdentifier)
 {
     const auto address = parse_ip_address("[fe80::1%1]");
-    EXPECT_TRUE(address.is_v6());
-    EXPECT_EQ(address.to_string(), "fe80::1%1");
+    ASSERT_TRUE(address.is_v6());
+    EXPECT_EQ(address.to_v6().scope_id(), 1u);
+    // Asio may render the zone as an interface name on POSIX; the public
+    // formatting helper normalizes it to the numeric scope id.
+    EXPECT_EQ(format_host_port(address.to_string(), 9999), "[fe80::1%1]:9999");
 }
 
 } // namespace

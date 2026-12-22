@@ -45,8 +45,9 @@ WASAPI Capture RT（MMCSS，事件驱动）
 - Windows 使用 WASAPI；`AudioCaptureSource::OUTPUT_LOOPBACK` 表示输出设备的系统混音，
   `INPUT_DEVICE` 表示麦克风/输入端点。loopback 不是一种独立设备，而是同一输出端点上带
   `AUDCLNT_STREAMFLAGS_LOOPBACK` 的采集流。
-- Android 当前 **没有采集后端**（`create_capture()` 在非 Windows 返回 `nullptr`，Server 启动会以“capture backend is
-  unavailable”失败）；AAudio 只用于客户端播放。
+- Linux 使用 PipeWire（输入 / loopback 采集与播放），设备/格式与缓冲细节见 [linux.md](linux.md)。
+- Android 当前 **没有采集后端**（`create_capture()` 在该平台返回 `nullptr`，Server 启动会以“capture backend is
+  unavailable”失败）；AAudio 只用于客户端播放。macOS 同样暂无音频后端。
 - 采集方向由 `AudioCaptureConfig::source` 决定，运行期不可改；`AudioRoute` 只决定“跟随系统默认端点”还是“钉住某个端点”，以及该端点解析到
   INPUT 还是 OUTPUT 方向。
 
@@ -344,7 +345,7 @@ Stopping
    `dropped_frames`。这不等于网络丢包，但同样会造成缺口。
 6. **块环覆盖是静默丢数据**：某条流的切分器被调度延迟超过环容量时，旧帧被覆盖，切分器 resync 并跳过；正常稳态环近空，不应发生。
 7. **没有自适应码率/动态 codec 切换**：codec 与码率是用户/会话选择，运行期不因网络状况改变。
-8. **Android 没有采集**：AAudio 只用于播放；Android Server 启动会在采集后端不可用时失败。
+8. **Android/macOS 没有采集**：AAudio 只用于播放；Android/macOS Server 启动会在采集后端不可用时失败；Linux 使用 PipeWire。
 9. **采集切换有生产者空档**：切换事务是 break-before-make，旧流 stop、新流 start 之间没有采集生产者；客户端靠抖动缓冲吸收这段空档，服务端不补样本、不重置
    seq。
 10. **到达时间戳的用户态底噪不在服务端**：服务端只提供 QPC 锚点；客户端到达时间戳包含 transport strand

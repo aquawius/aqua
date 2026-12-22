@@ -168,9 +168,13 @@ private:
         if (self.query_formats_ && !self.params_requested_ && !self.nodes_.empty()) {
             self.params_requested_ = true;
             bool requested = false;
+            // Ask for every advertised EnumFormat object; nodes may expose
+            // several alternative format profiles instead of one combined pod.
+            constexpr std::uint32_t kMaxEnumFormatParams = 64;
             for (auto& node : self.nodes_) {
                 if (node.proxy != nullptr
-                    && pw_node_enum_params(node.proxy, 0, SPA_PARAM_EnumFormat, 0, 1, nullptr) >= 0) {
+                    && pw_node_enum_params(node.proxy, 0, SPA_PARAM_EnumFormat, 0,
+                           kMaxEnumFormatParams, nullptr) >= 0) {
                     requested = true;
                 }
             }
@@ -187,7 +191,8 @@ private:
     static void on_node_param(void* data, int, uint32_t id, uint32_t index,
         uint32_t, const spa_pod* param)
     {
-        if (id != SPA_PARAM_EnumFormat || index != 0 || param == nullptr) return;
+        if (id != SPA_PARAM_EnumFormat || param == nullptr) return;
+        (void)index;
         auto& node = *static_cast<NodeState*>(data);
         try {
             merge_format_caps(node.caps, param);
@@ -384,7 +389,7 @@ std::expected<AudioFormat, AudioError> PipeWireAudioDeviceManager::default_forma
               [](const DeviceSnapshot& entry) { return entry.device.is_default; });
     if (it == snapshots->end()) return std::unexpected(AudioError::DeviceNotFound);
     if (it->caps.default_format) return *it->caps.default_format;
-    log_debug_fmt("event=device.default_format_fallback backend=pipewire direction={} device=\"{}\"",
+    log_warn_fmt("event=device.default_format_fallback backend=pipewire direction={} device=\"{}\"",
         static_cast<int>(direction), aqua::log_quote(it->device.id.value()));
     return AudioFormat { .encoding = AudioEncoding::PCM_F32LE, .channels = 2, .sample_rate = 48000 };
 }

@@ -107,6 +107,87 @@ TEST(PipeWireCommonTest, UnparsedCapsStayPermissive)
     EXPECT_TRUE(caps.supports(AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 }));
 }
 
+TEST(PipeWireCommonTest, KeepsEnumFormatProfilesIndependent)
+{
+    std::uint8_t first_storage[1024] {};
+    spa_pod_builder first_builder = SPA_POD_BUILDER_INIT(first_storage, sizeof(first_storage));
+    spa_pod_frame first_frame {};
+    spa_pod_builder_push_object(&first_builder, &first_frame, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
+    spa_pod_builder_add(&first_builder,
+        SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_audio),
+        SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+        SPA_FORMAT_AUDIO_format, SPA_POD_Id(SPA_AUDIO_FORMAT_S16_LE),
+        SPA_FORMAT_AUDIO_rate, SPA_POD_Int(44100),
+        SPA_FORMAT_AUDIO_channels, SPA_POD_Int(1),
+        nullptr);
+    const spa_pod* first = static_cast<const spa_pod*>(spa_pod_builder_pop(&first_builder, &first_frame));
+    ASSERT_NE(first, nullptr);
+
+    std::uint8_t second_storage[1024] {};
+    spa_pod_builder second_builder = SPA_POD_BUILDER_INIT(second_storage, sizeof(second_storage));
+    spa_pod_frame second_frame {};
+    spa_pod_builder_push_object(&second_builder, &second_frame, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
+    spa_pod_builder_add(&second_builder,
+        SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_audio),
+        SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+        SPA_FORMAT_AUDIO_format, SPA_POD_Id(SPA_AUDIO_FORMAT_F32_LE),
+        SPA_FORMAT_AUDIO_rate, SPA_POD_CHOICE_RANGE_Int(48000, 48000, 96000),
+        SPA_FORMAT_AUDIO_channels, SPA_POD_Int(2),
+        nullptr);
+    const spa_pod* second = static_cast<const spa_pod*>(spa_pod_builder_pop(&second_builder, &second_frame));
+    ASSERT_NE(second, nullptr);
+
+    PipeWireFormatCaps caps;
+    merge_format_caps(caps, first);
+    merge_format_caps(caps, second);
+    ASSERT_TRUE(caps.parsed);
+    ASSERT_TRUE(caps.default_format.has_value());
+    EXPECT_EQ(caps.default_format->encoding, AudioEncoding::PCM_S16LE);
+    EXPECT_EQ(caps.default_format->channels, 1u);
+    EXPECT_EQ(caps.default_format->sample_rate, 44100u);
+    EXPECT_EQ(caps.profiles.size(), 2u);
+
+    EXPECT_TRUE(caps.supports(AudioFormat { AudioEncoding::PCM_S16LE, 1, 44100 }));
+    EXPECT_TRUE(caps.supports(AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 }));
+    EXPECT_TRUE(caps.supports(AudioFormat { AudioEncoding::PCM_F32LE, 2, 96000 }));
+    // Profiles must not be mixed across dimensions.
+    EXPECT_FALSE(caps.supports(AudioFormat { AudioEncoding::PCM_S16LE, 2, 44100 }));
+    EXPECT_FALSE(caps.supports(AudioFormat { AudioEncoding::PCM_F32LE, 1, 44100 }));
+    EXPECT_FALSE(caps.supports(AudioFormat { AudioEncoding::PCM_S32LE, 1, 44100 }));
+}
+
+TEST(PipeWireCommonTest, ParsesEnumChoicesForChannelsAndRate)
+{
+    std::uint8_t storage[1024] {};
+    spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
+    spa_pod_frame frame {};
+    spa_pod_builder_push_object(&builder, &frame, SPA_TYPE_OBJECT_Format, SPA_PARAM_EnumFormat);
+    spa_pod_builder_add(&builder,
+        SPA_FORMAT_mediaType, SPA_POD_Id(SPA_MEDIA_TYPE_audio),
+        SPA_FORMAT_mediaSubtype, SPA_POD_Id(SPA_MEDIA_SUBTYPE_raw),
+        SPA_FORMAT_AUDIO_format,
+        SPA_POD_CHOICE_ENUM_Id(3, SPA_AUDIO_FORMAT_S32_LE, SPA_AUDIO_FORMAT_S32_LE, SPA_AUDIO_FORMAT_F32_LE),
+        SPA_FORMAT_AUDIO_rate, SPA_POD_CHOICE_ENUM_Int(3, 48000, 44100, 48000),
+        SPA_FORMAT_AUDIO_channels, SPA_POD_CHOICE_ENUM_Int(3, 2, 1, 2),
+        nullptr);
+    const spa_pod* pod = static_cast<const spa_pod*>(spa_pod_builder_pop(&builder, &frame));
+    ASSERT_NE(pod, nullptr);
+
+    PipeWireFormatCaps caps;
+    merge_format_caps(caps, pod);
+    ASSERT_TRUE(caps.parsed);
+    ASSERT_TRUE(caps.default_format.has_value());
+    EXPECT_EQ(caps.default_format->encoding, AudioEncoding::PCM_S32LE);
+    EXPECT_EQ(caps.default_format->channels, 2u);
+    EXPECT_EQ(caps.default_format->sample_rate, 48000u);
+    EXPECT_TRUE(caps.supports(AudioFormat { AudioEncoding::PCM_S32LE, 2, 48000 }));
+    EXPECT_TRUE(caps.supports(AudioFormat { AudioEncoding::PCM_S32LE, 1, 44100 }));
+    EXPECT_TRUE(caps.supports(AudioFormat { AudioEncoding::PCM_F32LE, 2, 44100 }));
+    EXPECT_FALSE(caps.supports(AudioFormat { AudioEncoding::PCM_S32LE, 2, 96000 }));
+    EXPECT_FALSE(caps.supports(AudioFormat { AudioEncoding::PCM_S32LE, 3, 48000 }));
+    EXPECT_FALSE(caps.supports(AudioFormat { AudioEncoding::PCM_F32LE, 2, 96000 }));
+}
+
 TEST(PipeWireCommonTest, LatencyFractionFormatting)
 {
     EXPECT_EQ(latency_fraction(256, 48000), "256/48000");

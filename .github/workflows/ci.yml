@@ -81,6 +81,11 @@ jobs:
           cmake --build --preset linux-x64-release --parallel 2
           cmake --build --preset linux-x64-debug --parallel 2
 
+      - name: Test
+        run: |
+          ctest --preset linux-x64-release
+          ctest --preset linux-x64-debug
+
       - name: Stage product binaries
         run: |
           for config in debug release; do

@@ -18,36 +18,62 @@
 
 namespace aqua::audio::pipewire {
 
+struct PipeWireFormatProfile {
+    std::vector<AudioEncoding> encodings;
+    std::vector<std::uint32_t> channels;
+    std::uint32_t channels_min = 0;
+    std::uint32_t channels_max = 0;
+    std::uint32_t channels_step = 0;
+    std::vector<std::uint32_t> rates;
+    std::uint32_t rate_min = 0;
+    std::uint32_t rate_max = 0;
+    std::uint32_t rate_step = 0;
+
+    [[nodiscard]] static bool matches(const std::vector<std::uint32_t>& exact,
+        std::uint32_t minimum, std::uint32_t maximum, std::uint32_t step,
+        std::uint32_t value) noexcept
+    {
+        if (!exact.empty()) {
+            return std::find(exact.begin(), exact.end(), value) != exact.end();
+        }
+        if (minimum == 0 && maximum == 0) return true;
+        if (value < minimum) return false;
+        if (maximum != 0 && value > maximum) return false;
+        if (step != 0 && ((value - minimum) % step) != 0) return false;
+        return true;
+    }
+
+    [[nodiscard]] bool supports(const AudioFormat& format) const noexcept
+    {
+        if (std::find(encodings.begin(), encodings.end(), format.encoding) == encodings.end()) {
+            return false;
+        }
+        if (!matches(channels, channels_min, channels_max, channels_step, format.channels)) {
+            return false;
+        }
+        return matches(rates, rate_min, rate_max, rate_step, format.sample_rate);
+    }
+};
+
 // Parsed SPA_PARAM_EnumFormat capabilities for one PipeWire node.
+// One profile is kept per advertised EnumFormat object so format/channel/rate
+// combinations are not incorrectly mixed across alternatives.
 // `supports()` is a best-effort strict-native check against what the node
 // advertises; `parsed == false` means the node did not expose parseable
 // EnumFormat and callers keep the permissive fallback.
 struct PipeWireFormatCaps {
     std::optional<AudioFormat> default_format;
-    std::vector<AudioEncoding> encodings;
-    std::vector<std::uint32_t> rates;
-    std::uint32_t rate_min = 0;
-    std::uint32_t rate_max = 0;
-    std::uint32_t channels = 0;
+    std::vector<PipeWireFormatProfile> profiles;
     bool parsed = false;
 
     [[nodiscard]] bool supports(const AudioFormat& format) const noexcept
     {
         if (!parsed) return true;
         if (!format.is_valid()) return false;
-        if (channels != 0 && format.channels != channels) return false;
-        if (!encodings.empty()
-            && std::find(encodings.begin(), encodings.end(), format.encoding) == encodings.end()) {
-            return false;
+        for (const auto& profile : profiles) {
+            if (profile.supports(format)) return true;
         }
-        if (!rates.empty()) {
-            return std::find(rates.begin(), rates.end(), format.sample_rate) != rates.end();
-        }
-        if (rate_min != 0 || rate_max != 0) {
-            return format.sample_rate >= rate_min
-                && (rate_max == 0 || format.sample_rate <= rate_max);
-        }
-        return true;
+        return false;
     }
 };
 
@@ -115,6 +141,39 @@ inline bool parse_prop(const spa_pod_object& object, std::uint32_t key, PodValue
     return prop != nullptr && extract_values(prop->value, out);
 }
 
+inline void parse_dimension(const PodValues& values, std::vector<std::uint32_t>& exact,
+    std::uint32_t& minimum, std::uint32_t& maximum, std::uint32_t& step) noexcept
+{
+    exact.clear();
+    minimum = 0;
+    maximum = 0;
+    step = 0;
+    if (values.values.empty()) return;
+    if (values.choice == SPA_CHOICE_Enum) {
+        for (const auto value : values.values) {
+            if (value != 0 && std::find(exact.begin(), exact.end(), value) == exact.end()) {
+                exact.push_back(value);
+            }
+        }
+        return;
+    }
+    if (values.choice == SPA_CHOICE_Range || values.choice == SPA_CHOICE_Step) {
+        if (values.values.size() >= 3) {
+            minimum = values.values[1];
+            maximum = values.values[2];
+            if (values.choice == SPA_CHOICE_Step && values.values.size() >= 4) {
+                step = values.values[3];
+            }
+        } else {
+            minimum = values.values[0];
+            maximum = values.values[0];
+        }
+        return;
+    }
+    minimum = values.values[0];
+    maximum = values.values[0];
+}
+
 } // namespace detail
 
 inline void merge_format_caps(PipeWireFormatCaps& caps, const spa_pod* param)
@@ -141,50 +200,38 @@ inline void merge_format_caps(PipeWireFormatCaps& caps, const spa_pod* param)
         return;
     }
 
+    PipeWireFormatProfile profile;
     std::optional<AudioEncoding> default_encoding;
-    for (std::size_t i = 0; i < formats.values.size(); ++i) {
-        const auto encoding = from_spa_format(static_cast<spa_audio_format>(formats.values[i]));
+    for (const auto value : formats.values) {
+        const auto encoding = from_spa_format(static_cast<spa_audio_format>(value));
         if (!encoding) continue;
         if (!default_encoding) default_encoding = encoding;
-        if (std::find(caps.encodings.begin(), caps.encodings.end(), *encoding)
-            == caps.encodings.end()) {
-            caps.encodings.push_back(*encoding);
+        if (std::find(profile.encodings.begin(), profile.encodings.end(), *encoding)
+            == profile.encodings.end()) {
+            profile.encodings.push_back(*encoding);
         }
     }
     if (!default_encoding) return;
 
-    caps.channels = channels.values[0];
-    const std::uint32_t default_rate = rate.values[0];
-    caps.rates.clear();
-    caps.rate_min = 0;
-    caps.rate_max = 0;
-    if (rate.choice == SPA_CHOICE_Enum) {
-        for (const auto value : rate.values) {
-            if (value != 0
-                && std::find(caps.rates.begin(), caps.rates.end(), value) == caps.rates.end()) {
-                caps.rates.push_back(value);
-            }
-        }
-    } else if ((rate.choice == SPA_CHOICE_Range || rate.choice == SPA_CHOICE_Step)
-        && rate.values.size() >= 3) {
-        caps.rate_min = rate.values[1];
-        caps.rate_max = rate.values[2];
-    } else {
-        caps.rate_min = default_rate;
-        caps.rate_max = default_rate;
-    }
+    detail::parse_dimension(channels, profile.channels, profile.channels_min,
+        profile.channels_max, profile.channels_step);
+    detail::parse_dimension(rate, profile.rates, profile.rate_min,
+        profile.rate_max, profile.rate_step);
+    const auto default_channels = channels.values[0];
+    const auto default_rate = rate.values[0];
 
-    const AudioFormat candidate {
-        .encoding = *default_encoding,
-        .channels = caps.channels,
-        .sample_rate = default_rate,
-    };
-    if (candidate.is_valid()) {
-        caps.default_format = candidate;
-        caps.parsed = true;
-    } else if (!caps.encodings.empty() && caps.channels != 0) {
-        caps.parsed = true;
+    if (!caps.default_format) {
+        const AudioFormat candidate {
+            .encoding = *default_encoding,
+            .channels = default_channels,
+            .sample_rate = default_rate,
+        };
+        if (candidate.is_valid()) {
+            caps.default_format = candidate;
+        }
     }
+    caps.profiles.push_back(std::move(profile));
+    caps.parsed = true;
 }
 
 } // namespace aqua::audio::pipewire

@@ -23,6 +23,7 @@
 #include <iterator>
 #include <memory>
 #include <optional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -358,7 +359,11 @@ void poll_capture_devices(ServerUiState& s)
         if (cache.manager == nullptr) {
             return std::nullopt;
         }
-        return cache.manager->enumerate(direction);
+        const auto enumerated = cache.manager->enumerate_checked(direction);
+        if (!enumerated) {
+            throw std::runtime_error(aqua::audio::audio_error_name(enumerated.error()));
+        }
+        return *enumerated;
     });
     if (!refreshed && now - cache.last_error_log_at >= 5.0) {
         cache.last_error_log_at = now;

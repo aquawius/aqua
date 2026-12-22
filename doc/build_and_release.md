@@ -375,7 +375,8 @@ Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上�
 - Android job：构建两种配置的 native 库（`build_android.ps1 -CleanVcpkg`），再
   `assembleDebug` / `assembleRelease`；CI checkout 没有 keystore，release APK 是 debug-signed。产物为两个 APK artifact（7
   天）。
-- Linux job 在 Ubuntu 24.04 构建 Debug 和 Release 并上传产品二进制，尚未运行 ctest。Android job 不跑 ctest。
+- Linux job 在 Ubuntu 24.04 构建 Debug 和 Release、分别运行 `ctest --preset linux-x64-{debug,release}` 并上传产品二进制；
+  CI 环境通常没有 PipeWire 会话，`aqua_pipewire_tests` 中的真实会话用例会 SKIP。Android job 不跑 ctest。
 - Windows preset 为运行时产物设置配置专用目录，CI 与本地都输出到对应构建树的 `bin/`；CI 另用
   `-DVCPKG_APPLOCAL_DEPS=ON` 将运行时依赖 DLL 放在 exe 旁边。
 - CI 的 `cmake --build --preset ... --parallel` 与 `ctest --preset ...` 和本地 preset 命令一致；差异只在生成器版本、缓存与输出目录覆盖。
@@ -402,10 +403,10 @@ Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上�
 - R8 `mapping.txt` 与未 strip `libaqua.so` 仅上传到受限 debug-symbols Actions artifact，路径见 §4.4；找不到即失败，不进入公开
   Release。
 - `publish` job 只显式下载三个平台的公开 artifact（不会下载 debug-symbols），使用当前
-  `actions/attest-build-provenance` 对 ZIP、APK 与两份校验文件生成 build provenance attestation，再创建 GitHub Release
+  `actions/attest-build-provenance` 对 ZIP、tar.gz、APK 与各平台校验文件生成 build provenance attestation，再创建 GitHub Release
   并自动生成 release notes。
 - **checkout 的是 `github.sha`，不是 tag 对象**：tag push 时它就是 tag 指向的 commit；手动 dispatch 时它是所选分支/提交的
-  HEAD。两个构建 job 都会先解析 tag 指向的 commit，并验证 checked-out HEAD 与它精确一致；手动重跑发版必须选择对应 tag
+  HEAD。三个构建 job 都会先解析 tag 指向的 commit，并验证 checked-out HEAD 与它精确一致；手动重跑发版必须选择对应 tag
   的提交作为 workflow ref。
 
 CI 注释里仍有 gRPC/protobuf 时代的文字（例如 Android host 依赖的说明），那是历史注释；
@@ -480,7 +481,8 @@ Android release APK，然后创建 GitHub Release。
    SHA-256；缺失、格式错误或证书不匹配即失败，不发布 debug 签名回退资产。
 8. **Android 没有自动化测试入口。** preset 关闭 tests，也没有 test preset；host 的 C API 测试不执行 Android 运行时/JNI。不要把“APK
    构建成功”当成“Android 行为已测试”。
-9. **CI 覆盖不是全平台。** Linux 仅构建，macOS 配置、Android 运行时测试和 GUI 交互尚无 CI 覆盖。
+9. **CI 覆盖不是全平台。** Linux 构建并运行 host ctest（真实 PipeWire 会话用例在无会话时 SKIP），macOS 配置、
+   Android 运行时测试和 GUI 交互尚无 CI 覆盖。
 10. **重复的旧说明可能滞后。** 根 README 的版本徽章等展示值不在构建链里，可能落后于
     `CMakeLists.txt`；版本以代码与 §5.1 的 tag 口径为准，不以文案/徽章为准。
 

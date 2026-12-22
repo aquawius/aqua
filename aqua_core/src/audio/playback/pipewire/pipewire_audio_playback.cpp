@@ -112,12 +112,12 @@ std::expected<void, AudioError> PipeWireAudioPlayback::start(
             return std::unexpected(AudioError::BackendFailed);
         }
         pw_properties_set(properties, PW_KEY_NODE_LATENCY, latency.c_str());
-        if (config.route.is_pinned()) {
-            const auto requested = config.route.endpoint_request();
-            pw_properties_set(properties, PW_KEY_TARGET_OBJECT, requested->value().c_str());
-            pw_properties_set(properties, "node.dont-fallback", "true");
-            pw_properties_set(properties, PW_KEY_NODE_DONT_RECONNECT, "true");
-        }
+        // Bind the endpoint resolved at start even for follow-system routes;
+        // the manager owns later default changes via restart. This mirrors the
+        // resolved endpoint reported in stream_info().device_id.
+        pw_properties_set(properties, PW_KEY_TARGET_OBJECT, resolved->id.value().c_str());
+        pw_properties_set(properties, "node.dont-fallback", "true");
+        pw_properties_set(properties, PW_KEY_NODE_DONT_RECONNECT, "true");
         stream_ = pw_stream_new(core_, "Aqua playback", properties);
         if (stream_ == nullptr) {
             pw_thread_loop_unlock(loop_);
@@ -125,20 +125,13 @@ std::expected<void, AudioError> PipeWireAudioPlayback::start(
             return std::unexpected(AudioError::BackendFailed);
         }
 
-        static const pw_stream_events events {
-            .version = PW_VERSION_STREAM_EVENTS,
-            .destroy = nullptr,
-            .state_changed = on_state_changed,
-            .control_info = nullptr,
-            .io_changed = nullptr,
-            .param_changed = nullptr,
-            .add_buffer = nullptr,
-            .remove_buffer = nullptr,
-            .process = on_process,
-            .drained = nullptr,
-            .command = nullptr,
-            .trigger_done = nullptr,
-        };
+        static const pw_stream_events events = [] {
+            pw_stream_events value {};
+            value.version = PW_VERSION_STREAM_EVENTS;
+            value.state_changed = on_state_changed;
+            value.process = on_process;
+            return value;
+        }();
         // The hook object must outlive the stream listener.
         pw_stream_add_listener(stream_, &listener_, &events, this);
 
@@ -372,6 +365,7 @@ void PipeWireAudioPlayback::on_process(void* data) noexcept
     audio_data.chunk->offset = 0;
     audio_data.chunk->stride = static_cast<std::int32_t>(self.frame_bytes_);
     audio_data.chunk->size = static_cast<std::uint32_t>(requested_bytes);
+    audio_data.chunk->flags = 0;
     pw_buffer->size = requested_frames;
     if (pw_stream_queue_buffer(self.stream_, pw_buffer) < 0) {
         self.queue_errors_.fetch_add(1, std::memory_order_relaxed);

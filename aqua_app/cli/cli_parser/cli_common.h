@@ -178,13 +178,19 @@ inline constexpr std::uint32_t kMinPacketFrames = aqua::config::MIN_FRAMES_PER_S
 // --list-devices 的表格化输出（client / server 共用一份）：两端此前各有一份
 // 逐字相同的实现，server 版只是多了 direction 参数——同一事实两处维护，
 // 一端改格式另一端就漂移。这里以 server 的通用形式为准，client 传 OUTPUT。
-inline void print_device_list(const audio::AudioDeviceManager& manager,
+// 返回 false 表示本次枚举失败（错误已打印到 stderr）。
+inline bool print_device_list(const audio::AudioDeviceManager& manager,
     audio::AudioDeviceDirection direction)
 {
-    const auto devices = manager.enumerate(direction);
     const char* label = direction == audio::AudioDeviceDirection::INPUT ? "INPUT" : "OUTPUT";
-    std::cout << "[" << label << "] devices (" << devices.size() << ")\n";
-    for (const auto& device : devices) {
+    const auto devices = manager.enumerate_checked(direction);
+    if (!devices) {
+        std::cerr << "failed to enumerate " << label << " devices: "
+                  << audio::audio_error_name(devices.error()) << "\n";
+        return false;
+    }
+    std::cout << "[" << label << "] devices (" << devices->size() << ")\n";
+    for (const auto& device : *devices) {
         std::cout << "  " << (device.is_default ? "* " : "  ")
                   << device.name << "\n"
                   << "      id: " << device.id.value() << "\n";
@@ -197,6 +203,7 @@ inline void print_device_list(const audio::AudioDeviceManager& manager,
                       << audio::audio_error_name(format.error()) << ")\n";
         }
     }
+    return true;
 }
 
 inline const char* family_option_hint(::aqua::net::IpFamily family) noexcept

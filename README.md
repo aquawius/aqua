@@ -189,7 +189,7 @@ to drive the impairment proxy.
 ### CI and releases
 
 CI is manual (`workflow_dispatch`; pick `windows`, `linux`, `android` or `all`). The Linux job builds Debug and
-Release on Ubuntu 24.04 and uploads product binaries. The Windows job builds Debug and
+Release, runs `ctest` for both configurations, and uploads product binaries. The Windows job builds Debug and
 Release and runs the full `ctest` suite; the Android job builds both native flavours and the two APKs (debug-signed,
 because the checkout carries no keystore). Tags trigger the Release workflow, which
 publishes the Windows zip, Linux x64 tarball and Android APK with SHA-256 checksums. The Linux package is built on

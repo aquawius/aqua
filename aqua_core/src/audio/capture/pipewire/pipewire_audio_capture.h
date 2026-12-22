@@ -4,15 +4,18 @@
 #include "aqua/audio/capture/audio_capture.h"
 
 #include <atomic>
+#include <cstddef>
 #include <mutex>
 #include <pipewire/stream.h>
 #include <spa/utils/hook.h>
 
 struct pw_context;
 struct pw_core;
+struct pw_data_loop;
 struct pw_loop;
 struct pw_stream;
 struct pw_thread_loop;
+struct spa_loop;
 struct spa_source;
 
 namespace aqua::audio::pipewire {
@@ -39,6 +42,10 @@ private:
     static void on_process(void* data) noexcept;
     static void on_core_error(void* data, uint32_t id, int seq, int res, const char* message);
     static void on_idle_timer(void* data, uint64_t expirations) noexcept;
+    static int create_idle_timer(spa_loop* loop, bool async, uint32_t seq,
+        const void* data, std::size_t size, void* user_data) noexcept;
+    static int destroy_idle_timer(spa_loop* loop, bool async, uint32_t seq,
+        const void* data, std::size_t size, void* user_data) noexcept;
     void handle_idle_tick() noexcept;
     void finish_quiescent_episode(std::uint64_t now_ns) noexcept;
     void fail_stream() noexcept;
@@ -49,6 +56,7 @@ private:
     pw_context* context_ = nullptr;
     pw_core* core_ = nullptr;
     pw_stream* stream_ = nullptr;
+    pw_data_loop* data_loop_handle_ = nullptr;
     pw_loop* data_loop_ = nullptr;
     spa_source* idle_timer_ = nullptr;
     spa_hook listener_ {};

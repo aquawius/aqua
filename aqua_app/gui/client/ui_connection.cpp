@@ -71,9 +71,20 @@ namespace {
                 cache.enumeration_error.clear();
                 return false;
             }
+            const auto enumerated = cache.manager->enumerate_checked(aqua::audio::AudioDeviceDirection::OUTPUT);
+            if (!enumerated) {
+                cache.enumeration_error = aqua::audio::audio_error_name(enumerated.error());
+                if (now - cache.last_error_log_at >= 5.0) {
+                    cache.last_error_log_at = now;
+                    log_buffer().append(kLogWarn,
+                        std::string("audio device enumeration failed; keeping last snapshot: ")
+                            + cache.enumeration_error);
+                }
+                return false;
+            }
             std::vector<std::string> names { "系统默认（跟随）" };
             std::vector<aqua::audio::AudioDeviceId> ids { aqua::audio::AudioDeviceId { } };
-            for (const aqua::audio::AudioDevice& dev : cache.manager->enumerate(aqua::audio::AudioDeviceDirection::OUTPUT)) {
+            for (const aqua::audio::AudioDevice& dev : *enumerated) {
                 names.push_back(dev.name);
                 ids.push_back(dev.id);
             }
@@ -508,7 +519,7 @@ void draw_connection_card(UiState& s)
         if (switching) {
             ImGui::SetTooltip("播放中：选择即立即切换输出设备（断开重连不需要）。");
         } else if (!devices.platform_supported) {
-            ImGui::SetTooltip("当前平台没有音频后端（Linux / macOS 播放待实现）。\nWindows 上这里会列出全部输出设备。");
+            ImGui::SetTooltip("当前平台没有音频后端（macOS 播放待实现）。\nWindows 与 Linux 上这里会列出全部输出设备。");
         } else {
             ImGui::SetTooltip("本次连接使用的输出设备；「系统默认」= 跟随系统默认输出。");
         }

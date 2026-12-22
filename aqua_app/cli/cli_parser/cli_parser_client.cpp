@@ -119,7 +119,9 @@ ParseOutcome parse_client_cli(int argc, char** argv, runtime::ClientRuntimeConfi
                 std::cerr << "audio device enumeration is unavailable on this platform\n";
                 return ParseOutcome::Error;
             }
-            print_device_list(*manager, aqua::audio::AudioDeviceDirection::OUTPUT);
+            if (!print_device_list(*manager, aqua::audio::AudioDeviceDirection::OUTPUT)) {
+                return ParseOutcome::Error;
+            }
             return ParseOutcome::ListDevices;
         }
 

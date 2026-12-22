@@ -62,14 +62,15 @@ Fatal，播放侧要求降级到系统默认。这个差异由 `RouteLossAction`
 - 设备来自 `Audio/Sink`、`Audio/Source` 节点；`id` 是 `node.name`，`name` 是 `node.description`。默认设备读取
   WirePlumber `default` metadata 的 `default.audio.sink` / `default.audio.source`；metadata 完全不可用时才按
   `priority.session` 兜底，metadata 指定了不存在的默认节点时返回“无默认”，不伪造默认设备。
-- `default_format` 查询目标节点 `SPA_PARAM_EnumFormat` 的默认值（如 `S32LE/2ch/48k`），不再硬编码；查询失败或
-  无法解析时回退 `F32/2ch/48k`。
+- `default_format` 查询目标节点全部 `SPA_PARAM_EnumFormat` 对象并按独立能力组合校验默认值（如 `S32LE/2ch/48k`），
+  不再硬编码；查询失败或无法解析时回退 `F32/2ch/48k` 并告警。
 - 采集严格校验请求格式是否在 `EnumFormat` 支持集合内，不支持返回 `FormatUnsupported`；流设
   `stream.dont-remix=true`。节点未暴露可解析能力时按兜底格式允许通过。
 - 播放按会话格式打开，由 PipeWire graph 做必要转换；不要求设备原生格式。
-- 后端只做单条流：钉住的采集设备通过 `target.object + node.dont-fallback + node.dont-reconnect` 绑定，丢失即
-  后端失败（采集侧由候选链收敛到 Fatal）；钉住的播放设备同样不隐式换端，回退默认由 PlaybackManager 的候选链
-  完成。设备 ID/运行说明见 [linux.md](linux.md)。
+- 后端只做单条流：启动时把解析出的端点通过 `target.object + node.dont-fallback + node.dont-reconnect` 绑定
+  （跟随系统时绑定启动时解析到的当前默认），丢失即后端失败；后续跟随默认变化与回退由 CaptureManager /
+  PlaybackManager 的轮询、候选链与重启事务完成，不依赖流自动换端。采集侧候选链不支持即收敛到 Fatal；播放侧
+  由 PlaybackManager 候选链回退默认。设备 ID/运行说明见 [linux.md](linux.md)。
 
 ## 3. 两根路由轴
 
@@ -370,19 +371,19 @@ Switching
 
 ### 8.5 PipeWire 采集/播放
 
-- 设备格式来自节点 `SPA_PARAM_EnumFormat` 的 SPA Choice 默认值；capture 严格校验格式支持集合，并设
-  `stream.dont-remix=true`；playback 允许 graph 转换。
+- 设备格式来自节点全部 `SPA_PARAM_EnumFormat` 对象的 SPA Choice 默认值；每个对象保持独立能力组合，避免
+  跨 format/channels/rate 误组合。capture 严格校验格式支持集合并设 `stream.dont-remix=true`；playback 允许 graph 转换。
 - capture 支持未显式格式时用设备默认格式；节点能力不可解析时兜底 `F32/2ch/48k` 且放行（best-effort）。
-- 采集空闲检测使用 data loop 上的定时器（20ms tick / 40ms quiescent），与 process 回调同线程串行；
-  ERROR / 非主动 UNCONNECTED / core error 走设备丢失事件路径。
-- PipeWire 的 `target.object + node.dont-fallback + node.dont-reconnect` 用于严格绑定钉住设备；播放失败由
-  PlaybackManager 候选链回退，采集候选链不支持即收敛到 Fatal。
+- 采集空闲检测使用 data loop 上的定时器（20ms tick / 40ms quiescent，source 的创建/销毁在 data loop 上同步执行），
+  与 process 回调同线程串行；启动即建立静默基线；ERROR / 非主动 UNCONNECTED / core error 走设备丢失事件路径。
+- PipeWire 的 `target.object + node.dont-fallback + node.dont-reconnect` 用于绑定启动时解析出的端点（含跟随系统
+  解析到的当前默认）；播放失败由 PlaybackManager 候选链回退，采集候选链不支持即收敛到 Fatal。
 
 ## 9. 已知残余与边界
 
 以下不是“以后优化一下”的待办，而是当前实现/平台事实；文档不得写成已解决。
 
-1. **Android 没有采集**：`create_capture()` 在非 Windows 返回 `nullptr`；Android Server 无法启动采集会话。AAudio 只用于播放。
+1. **Android/macOS 没有采集**：`create_capture()` 在这两个平台返回 `nullptr`；Android Server 无法启动采集会话，AAudio 只用于播放。Linux 使用 PipeWire 采集/播放。
 2. **Android 没有设备枚举**：native `enumerate` 只返回合成空 id 条目；真实设备列表由 Kotlin
    `AudioManager` 推送。因此 `DeviceSetPoller` 在 Android 上恒为“无信息”，设备跟随只能由推送驱动；`tick()` 的默认设备比较在
    Android 上也是 no-op。

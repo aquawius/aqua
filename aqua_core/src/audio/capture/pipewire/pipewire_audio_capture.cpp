@@ -12,6 +12,7 @@
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/param/audio/raw.h>
+#include <spa/support/loop.h>
 
 #include <algorithm>
 #include <cerrno>
@@ -35,6 +36,12 @@ std::uint64_t frames_to_ns(std::uint32_t frames, std::uint32_t rate) noexcept
     return static_cast<std::uint64_t>(std::llround(
         static_cast<double>(frames) * 1'000'000'000.0 / static_cast<double>(rate)));
 }
+
+struct IdleTimerRequest {
+    pw_loop* loop = nullptr;
+    PipeWireAudioCapture* owner = nullptr;
+    spa_source* source = nullptr;
+};
 
 } // namespace
 
@@ -112,18 +119,18 @@ std::expected<void, AudioError> PipeWireAudioCapture::start(
         context_ = pw_context_new(pw_thread_loop_get_loop(loop_), nullptr, 0);
         if (context_ == nullptr) { stop(); return std::unexpected(AudioError::BackendFailed); }
         if (auto* data_loop = pw_context_get_data_loop(context_)) {
+            data_loop_handle_ = data_loop;
             data_loop_ = pw_data_loop_get_loop(data_loop);
         }
         if (data_loop_ == nullptr) { stop(); return std::unexpected(AudioError::BackendFailed); }
-        idle_timer_ = pw_loop_add_timer(data_loop_, on_idle_timer, this);
-        timespec tick { };
-        tick.tv_sec = 0;
-        tick.tv_nsec = static_cast<long>(kIdleTickMs) * 1'000'000L;
-        if (idle_timer_ == nullptr
-            || pw_loop_update_timer(data_loop_, idle_timer_, &tick, &tick, false) < 0) {
+        IdleTimerRequest timer_request { .loop = data_loop_, .owner = this };
+        const int timer_result = pw_data_loop_invoke(data_loop_handle_, create_idle_timer,
+            0, nullptr, 0, true, &timer_request);
+        if (timer_result < 0 || timer_request.source == nullptr) {
             stop();
             return std::unexpected(AudioError::BackendFailed);
         }
+        idle_timer_ = timer_request.source;
         core_ = pw_context_connect(context_, nullptr, 0);
         if (core_ == nullptr) {
             const auto error = (errno == EACCES || errno == EPERM)
@@ -152,12 +159,11 @@ std::expected<void, AudioError> PipeWireAudioCapture::start(
         }
         pw_properties_set(properties, PW_KEY_NODE_LATENCY, latency.c_str());
         pw_properties_set(properties, PW_KEY_STREAM_DONT_REMIX, "true");
-        if (config.route.is_pinned()) {
-            const auto requested_device = config.route.endpoint_request();
-            pw_properties_set(properties, PW_KEY_TARGET_OBJECT, requested_device->value().c_str());
-            pw_properties_set(properties, "node.dont-fallback", "true");
-            pw_properties_set(properties, PW_KEY_NODE_DONT_RECONNECT, "true");
-        }
+        // Bind the endpoint resolved at start (including a follow-system route);
+        // switching/fallback later is driven by CaptureManager's candidate chain.
+        pw_properties_set(properties, PW_KEY_TARGET_OBJECT, resolved->id.value().c_str());
+        pw_properties_set(properties, "node.dont-fallback", "true");
+        pw_properties_set(properties, PW_KEY_NODE_DONT_RECONNECT, "true");
         if (config.source == AudioCaptureSource::OUTPUT_LOOPBACK) {
             pw_properties_set(properties, PW_KEY_STREAM_CAPTURE_SINK, "true");
         }
@@ -168,20 +174,13 @@ std::expected<void, AudioError> PipeWireAudioCapture::start(
             return std::unexpected(AudioError::BackendFailed);
         }
 
-        static const pw_stream_events events {
-            .version = PW_VERSION_STREAM_EVENTS,
-            .destroy = nullptr,
-            .state_changed = on_state_changed,
-            .control_info = nullptr,
-            .io_changed = nullptr,
-            .param_changed = nullptr,
-            .add_buffer = nullptr,
-            .remove_buffer = nullptr,
-            .process = on_process,
-            .drained = nullptr,
-            .command = nullptr,
-            .trigger_done = nullptr,
-        };
+        static const pw_stream_events events = [] {
+            pw_stream_events value {};
+            value.version = PW_VERSION_STREAM_EVENTS;
+            value.state_changed = on_state_changed;
+            value.process = on_process;
+            return value;
+        }();
         pw_stream_add_listener(stream_, &listener_, &events, this);
 
         std::uint8_t pod_storage[1024] {};
@@ -220,6 +219,7 @@ std::expected<void, AudioError> PipeWireAudioCapture::start(
             std::lock_guard lock(info_mutex_);
             info_ = AudioCaptureInfo { format_, latency_frames };
         }
+        last_packet_steady_ns_.store(util::steady_now_ns(), std::memory_order_relaxed);
         running_.store(true, std::memory_order_release);
         pw_thread_loop_unlock(loop_);
         log_debug_fmt("event=capture.started backend=pipewire generation={} source={} rate={} channels={} latency_frames={}",
@@ -298,9 +298,16 @@ void PipeWireAudioCapture::teardown() noexcept
         loop_started_ = false;
     }
     if (idle_timer_ != nullptr) {
-        if (data_loop_ != nullptr) pw_loop_destroy_source(data_loop_, idle_timer_);
+        if (data_loop_handle_ != nullptr && data_loop_ != nullptr) {
+            // The data loop is already running (pw_context_new starts it), so
+            // source removal must happen on that loop rather than cross-thread.
+            IdleTimerRequest timer_request { .loop = data_loop_, .source = idle_timer_ };
+            (void)pw_data_loop_invoke(data_loop_handle_, destroy_idle_timer,
+                0, nullptr, 0, true, &timer_request);
+        }
         idle_timer_ = nullptr;
     }
+    data_loop_handle_ = nullptr;
     data_loop_ = nullptr;
     if (stream_ != nullptr) { pw_stream_destroy(stream_); stream_ = nullptr; }
     if (core_listener_added_) { spa_hook_remove(&core_listener_); core_listener_added_ = false; }
@@ -366,12 +373,46 @@ void PipeWireAudioCapture::on_idle_timer(void* data, uint64_t) noexcept
     static_cast<PipeWireAudioCapture*>(data)->handle_idle_tick();
 }
 
+int PipeWireAudioCapture::create_idle_timer(spa_loop*, bool, std::uint32_t,
+    const void*, std::size_t, void* user_data) noexcept
+{
+    auto& request = *static_cast<IdleTimerRequest*>(user_data);
+    auto& self = *request.owner;
+    timespec tick { };
+    tick.tv_sec = 0;
+    tick.tv_nsec = static_cast<long>(kIdleTickMs) * 1'000'000L;
+    auto* source = pw_loop_add_timer(request.loop, on_idle_timer, &self);
+    if (source == nullptr) return -ENOMEM;
+    if (pw_loop_update_timer(request.loop, source, &tick, &tick, false) < 0) {
+        pw_loop_destroy_source(request.loop, source);
+        return -EIO;
+    }
+    request.source = source;
+    return 0;
+}
+
+int PipeWireAudioCapture::destroy_idle_timer(spa_loop*, bool, std::uint32_t,
+    const void*, std::size_t, void* user_data) noexcept
+{
+    auto& request = *static_cast<IdleTimerRequest*>(user_data);
+    if (request.source != nullptr) {
+        pw_loop_destroy_source(request.loop, request.source);
+        request.source = nullptr;
+    }
+    return 0;
+}
+
 void PipeWireAudioCapture::handle_idle_tick() noexcept
 {
     if (!is_running() || stopping_.load(std::memory_order_acquire)) return;
     const auto now_ns = util::steady_now_ns();
     const auto last_packet = last_packet_steady_ns_.load(std::memory_order_relaxed);
-    if (last_packet == 0 || now_ns <= last_packet) return;
+    if (last_packet == 0) {
+        // No stream baseline yet (defensive; start seeds it before running).
+        last_packet_steady_ns_.store(now_ns, std::memory_order_relaxed);
+        return;
+    }
+    if (now_ns <= last_packet) return;
     if (now_ns - last_packet < static_cast<std::uint64_t>(kQuiescentAfterMs) * 1'000'000ULL) return;
     if (!quiescent_.exchange(true, std::memory_order_acq_rel)) {
         quiescent_events_.fetch_add(1, std::memory_order_relaxed);
@@ -383,6 +424,9 @@ void PipeWireAudioCapture::handle_idle_tick() noexcept
         }
     }
     if (block_callback_) {
+        // pipewire's graph clock is CLOCK_MONOTONIC on Linux, the same domain
+        // as steady_now_ns. Using the wall clock keeps ticks advancing even
+        // when the graph stops cycling during a quiescent interval.
         block_callback_(AudioBlock { .data = {}, .qpc_ns = now_ns,
             .flags = static_cast<std::uint32_t>(AudioBlockFlag::TimelineTick) });
     }

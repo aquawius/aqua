@@ -175,7 +175,7 @@ ctest --preset windows-x64-release
 ### CI 与发布
 
 CI 手动触发（`workflow_dispatch`，可选 `windows` / `linux` / `android` / `all`）。Linux job 在 Ubuntu 24.04
-构建两种配置并上传产品二进制。Windows job 构建 Debug 与 Release
+构建两种配置、分别运行 `ctest` 并上传产品二进制。Windows job 构建 Debug 与 Release
 并跑完整 `ctest`；Android job 构建两种 native 配置与两个 APK（debug 签名，因为 checkout 不带 keystore）。
 tag 触发 Release workflow，发布 Windows zip、Linux x64 tar.gz 与 Android APK 及 SHA-256 校验和。Linux 包在
 Ubuntu 24.04 上构建，发布流程尚待云端验证。Android Release 签名需要仓库 secrets；
