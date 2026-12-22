@@ -12,6 +12,7 @@ add_executable(aqua_audio_tests
         audio_packet_sizing_test.cpp
         codec/media_codec_test.cpp
         format/sample_rate_converter_test.cpp
+        format/pcm_format_converter_test.cpp
         buffer/audio_block_ring_test.cpp
         buffer/stream_packetizer_test.cpp
         devices/device_set_poller_test.cpp

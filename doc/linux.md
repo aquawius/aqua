@@ -12,9 +12,18 @@ PipeWire 会话管理器决定，建议使用 WirePlumber。指定设备时使�
 - 钉住的采集设备是严格语义：启动期解析失败直接拒绝，运行期节点消失上报 `DeviceDisconnected`，采集管理器候选链
   耗尽后进入 Fatal，绝不改采默认或其他设备。播放端的钉住设备不可用时由 PlaybackManager 按既有候选链回退到系统
   默认，并在设备回归后按 sticky 意图自动切回。
-- 流格式按请求格式与 PipeWire 图协商（PCM U8/S16/S24/S32/F32）；未显式指定时为 2ch/48000Hz/f32。PipeWire
-  允许在节点间插入格式/采样率转换，因此图内的转换由 PipeWire 完成，Aqua 采集/播放路径自身不重采样；诊断里的
-  流格式是 Aqua 请求并实际收发的格式。
+- 默认采集格式来自目标设备节点的 `SPA_PARAM_EnumFormat` 默认值（本机硬件设备默认是 `S32LE/2ch/48000`），
+  `--list-devices` 显示该格式；节点未暴露可解析能力时回退 `F32/2ch/48k` 并告警。
+- 采集按设备原生格式严格打开：请求格式（encoding / channels / sample_rate）必须落在目标节点 `EnumFormat`
+  支持集合内，否则返回 `FormatUnsupported`；流设置 `stream.dont-remix = true`，不把不支持格式交给 PipeWire
+  图转换。设备切换同样要求新候选支持钉死的会话格式，不支持按既有候选链失败。
+- 播放继续按会话格式打开，由 PipeWire graph 做必要的格式/采样率/声道转换；这是客户端侧唯一可能的转换。
+- `--request-audio-*` 是高级的显式会话格式覆盖，保留成组校验语义；设备不支持时直接 `FormatUnsupported`。
+  绝大部分场景应省略，使用设备默认格式。
+- Opus 会话保持原生采集：采集线程先把非 s16/f32 的原生编码（S32/S24/U8）归一化为 `F32`，采样率不是 48k 时
+  再经服务端 Speex SRC 转成 48k；PCM 会话不做任何格式或采样率转换。
+- PipeWire 流/设备节点都经 `audioconvert` adapter，格式与目标节点匹配时依赖 WirePlumber passthrough 避免
+  额外转换；严格格式的实际转换/延迟表现需在目标设备上实测确认。
 - 采集与播放通过 `node.latency` 请求设备 I/O 粒度。`--device-buffer-frames 0`（默认）请求约 5ms 并向上取整到
   2 的幂（48 kHz 为 256 帧），非 0 时透传请求值；WirePlumber 会按图量子取整，实际回调帧数以诊断的
   `packet_frames` / `callback_frames` 为准。

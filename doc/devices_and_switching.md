@@ -62,7 +62,11 @@ Fatal，播放侧要求降级到系统默认。这个差异由 `RouteLossAction`
 - 设备来自 `Audio/Sink`、`Audio/Source` 节点；`id` 是 `node.name`，`name` 是 `node.description`。默认设备读取
   WirePlumber `default` metadata 的 `default.audio.sink` / `default.audio.source`；metadata 完全不可用时才按
   `priority.session` 兜底，metadata 指定了不存在的默认节点时返回“无默认”，不伪造默认设备。
-- `default_format` 返回 PipeWire 图格式 F32/2ch/48 kHz 作为会话默认；图内允许 PipeWire 转换格式/采样率。
+- `default_format` 查询目标节点 `SPA_PARAM_EnumFormat` 的默认值（如 `S32LE/2ch/48k`），不再硬编码；查询失败或
+  无法解析时回退 `F32/2ch/48k`。
+- 采集严格校验请求格式是否在 `EnumFormat` 支持集合内，不支持返回 `FormatUnsupported`；流设
+  `stream.dont-remix=true`。节点未暴露可解析能力时按兜底格式允许通过。
+- 播放按会话格式打开，由 PipeWire graph 做必要转换；不要求设备原生格式。
 - 后端只做单条流：钉住的采集设备通过 `target.object + node.dont-fallback + node.dont-reconnect` 绑定，丢失即
   后端失败（采集侧由候选链收敛到 Fatal）；钉住的播放设备同样不隐式换端，回退默认由 PlaybackManager 的候选链
   完成。设备 ID/运行说明见 [linux.md](linux.md)。
@@ -134,8 +138,11 @@ struct RoutePolicy { RouteIntentOwner owner; RouteLossAction on_loss; optional<A
   失败并尝试下一个候选。
 - WASAPI 采集用 `IsFormatSupported` 时 **只接受 S_OK**；S_FALSE（引擎可用 closest match 重采样）
   也视为不支持。理由：采集到被系统重采样过的音频会与会话格式不符，而采集侧不做格式转换。
-- Opus 会话的“会话格式”是 48k，但采集设备仍按自己的原生格式打开；设备采样率 ≠ 48k 时，由 **采集线程内的流式 SRC**
-  （§server_audio_path）转换成会话率。SRC 不属于设备格式协商，切换候选时不重建。
+- PipeWire 采集同样严格原生：按目标节点 `SPA_PARAM_EnumFormat` 校验 format/rate/channels，不支持直接
+  `FormatUnsupported`，并设置 `stream.dont-remix=true`；节点能力不可解析时退回固定默认格式。
+- Opus 会话的“会话格式”是 48k，但采集设备仍按自己的原生格式打开；原生编码不是 s16/f32（如 S32/S24/U8）时，
+  采集线程先做位深归一化到 F32；设备采样率 ≠ 48k 时，再由 **采集线程内的流式 SRC**
+  （§server_audio_path）转换成会话率。SRC 不属于设备格式协商，切换候选时不重建；PCM 会话不做转换。
 - 候选链耗尽 = 没有设备能原生支持会话格式 → `Fatal`，Server 终止会话；不会静默换到不兼容设备。
 
 ### 4.3 播放侧：会话格式打开，端点差异由引擎/映射处理
@@ -147,6 +154,8 @@ struct RoutePolicy { RouteIntentOwner owner; RouteLossAction on_loss; optional<A
   （引擎在重采样，那段转换延迟不在账本里），`AudioStreamInfo.engine_resampling` 记录该事实。
 - AAudio：打开后回读实际 format/channels/sample_rate；encoding 与 channels 必须与请求完全一致，否则 `FormatUnsupported`
   。sample_rate 可不同，由 AAudio/系统做 SRC；AAudio 不查询端点格式，也不做应用侧转换。
+- PipeWire：按会话格式打开，由 graph 的 `audioconvert`/`resample` 完成必要的格式、采样率或声道转换；
+  不做设备原生格式校验，也不做应用侧 SRC。
 - `PlaybackFormatStage` 只支持 identity 与 mono→stereo（同采样率、同编码、1→2 声道）；其它几何映射在启动期
   `FormatUnsupported`，不会在 RT 路径上临时转换。当前生产装配按会话格式打开播放流，stage 实际是 identity；mono→stereo
   是已实现但非默认装配的分支。
@@ -359,6 +368,16 @@ Switching
   `(AAudioStream*, generation)` 注册表取得 `shared_ptr<StreamState>`，不访问 `StreamSlot`
   或裸 `self`。stop 先 retire 状态并移除注册项，再关闭 data stream；已取到状态的迟到回调由 active 门控静默丢弃。致命错误经事件回调投递到控制线程。
 
+### 8.5 PipeWire 采集/播放
+
+- 设备格式来自节点 `SPA_PARAM_EnumFormat` 的 SPA Choice 默认值；capture 严格校验格式支持集合，并设
+  `stream.dont-remix=true`；playback 允许 graph 转换。
+- capture 支持未显式格式时用设备默认格式；节点能力不可解析时兜底 `F32/2ch/48k` 且放行（best-effort）。
+- 采集空闲检测使用 data loop 上的定时器（20ms tick / 40ms quiescent），与 process 回调同线程串行；
+  ERROR / 非主动 UNCONNECTED / core error 走设备丢失事件路径。
+- PipeWire 的 `target.object + node.dont-fallback + node.dont-reconnect` 用于严格绑定钉住设备；播放失败由
+  PlaybackManager 候选链回退，采集候选链不支持即收敛到 Fatal。
+
 ## 9. 已知残余与边界
 
 以下不是“以后优化一下”的待办，而是当前实现/平台事实；文档不得写成已解决。
@@ -369,13 +388,15 @@ Switching
    Android 上也是 no-op。
 3. **AAudio `setDeviceId` 对部分设备不可靠**：内建设备的路由可能仍由平台策略决定；显式钉住 USB/蓝牙更可靠。设备 id 的
    `"android:N"` 语义只在当前会话/进程内有效。
-4. **采集格式严格**：候选设备必须原生支持会话格式（WASAPI capture 连 S_FALSE 都拒绝）。跟随系统时，不支持该格式的新默认设备会先回落
+4. **采集格式严格**：候选设备必须原生支持会话格式（WASAPI capture 连 S_FALSE 都拒绝；PipeWire 按节点
+   `EnumFormat` 校验，节点能力不可解析时 best-effort 放宽）。跟随系统时，不支持该格式的新默认设备会先回落
    previous；previous 也不可用才会链耗尽 → Fatal。这是“格式不可变”的代价，不是 bug。
 5. **loopback 引擎周期**：约 10ms 的引擎默认周期是采集侧硬地板；采集设备切换不能降低它。
 6. **切换有可闻空档**：break-before-make 必然产生 stop→start 间隙；采集侧由接收端抖动缓冲吸收，播放侧由窗口/掩盖吸收。服务端/客户端都不补样本、不重置
    seq。
-7. **播放端点可能被系统重采样**：WASAPI 共享模式接受 S_FALSE，端点混音格式与会话不同时由引擎转换；这段转换延迟本路径不记账，
-   `engine_resampling` 只做诊断。
+7. **播放端点可能被系统重采样**：WASAPI 共享模式接受 S_FALSE，端点混音格式与会话不同时由引擎转换；PipeWire
+   播放由 graph adapter 转换。这段转换延迟本路径不记账，`engine_resampling` 只覆盖 WASAPI 诊断；
+   PipeWire 匹配原生格式仅靠节点匹配 + WirePlumber passthrough，无法从 API 保证内部零转换，以实测为准。
 8. **Resync 在生产没有触发器**：会话内不变格式也不变 SSRC；真实重发起 = 新会话 = 新 runtime。设备切换不碰
    PushGate/resync；该路径由合成回归测试覆盖。
 9. **设备选择不持久化**：路由是连接属性，每次连接按配置/用户选择起步；设备 id 跨会话不稳定。

@@ -51,10 +51,11 @@ F 的决策优先级： **显式 `--audio-packet-frames` > `--default-codec` 对
 的连接能力并告警（`event=server.codec_connection_disabled`），服务仍用主 codec 启动。典型例子是 44.1kHz 会话上的 Opus：Opus
 固定 48kHz，默认流无法表达，因此 `allow_opus` 会被置 false；48kHz s24 等编码同理（Opus 只吃 s16/f32 输入）。
 
-Opus 会话的采样率固定 48kHz；采集设备不是 48kHz 时，采集线程用预分配 scratch 做一次流式 SRC。PCM
-会话不做任何重采样：采集后端必须原生支持会话格式，启动后回读不一致会拒绝启动。客户端播放也不做会话格式转换（WASAPI
-允许端点混音由系统转换； AAudio 要求 encoding/channels 完全一致，sample_rate 允许系统 SRC；硬约束不符返回
-`FormatUnsupported`）。
+Opus 会话的采样率固定 48kHz；采集设备不是 48kHz 时，采集线程用预分配 scratch 做一次流式 SRC；若原生采集编码不是
+s16/f32（如 S32/S24/U8），采集线程先做一次位深归一化到 F32 再进入 SRC（`event=server.format_convert`）。PCM
+会话不做任何格式或采样率转换：采集后端必须原生支持会话格式，启动后回读不一致会拒绝启动。客户端播放也不做会话格式转换
+（WASAPI 允许端点混音由系统转换； PipeWire 播放由 graph 转换； AAudio 要求 encoding/channels 完全一致，
+sample_rate 允许系统 SRC；硬约束不符返回 `FormatUnsupported`）。
 
 Opus 编码器固定参数（`aqua_core/src/audio/codec/media_codec.cpp`）：
 
@@ -441,7 +442,7 @@ capture 侧没有 settle 预算；capture 的 pinned 源丢失是严格 Fatal，
 | `--tcp-port`                                         | 50051               | 控制面 TCP 端口，1..65535                                                               |
 | `--udp-port`                                         | 50051               | 数据面 UDP 端口，两族共用，1..65535                                                     |
 | `--default-codec`                                    | `pcm`               | `pcm` / `opus`；服务端自己的流、未表态客户端默认，并决定会话格式与会话默认时长          |
-| `--request-audio-encoding`                           | 后端默认格式        | `s16`/`s24`/`s32`/`f32`/`u8`；必须与 channels/sample-rate 同时给（三项 = 精确会话格式） |
+| `--request-audio-encoding`                           | 后端默认格式        | `s16`/`s24`/`s32`/`f32`/`u8`；必须与 channels/sample-rate 同时给（三项 = 精确会话格式；高级覆盖，设备原生不支持时由严格采集后端返回 `FormatUnsupported`） |
 | `--request-audio-channels`                           | 后端默认格式        | 1..64                                                                                   |
 | `--request-audio-sample-rate`                        | 后端默认格式        | 1..768000                                                                               |
 | `--default-pcm-packet-duration-ms`                   | 2                   | (0,100]；非有限值/0/负值拒绝；PCM 会话与只请求 PCM 的客户端使用                         |

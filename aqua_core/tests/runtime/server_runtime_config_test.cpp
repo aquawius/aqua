@@ -161,6 +161,15 @@ public:
 
     void fail_next_start() noexcept { fail_next_start_ = true; }
 
+    void emit_block(std::span<const std::byte> data, std::uint64_t qpc_ns = 0) noexcept
+    {
+        if (!block_) return;
+        aqua::audio::AudioBlock block;
+        block.data = data;
+        block.qpc_ns = qpc_ns;
+        block_(block);
+    }
+
     void fire_event(aqua::audio::AudioError error) noexcept
     {
         if (event_) {
@@ -598,6 +607,48 @@ TEST(ServerRuntimeConfigTest, DisablesASecondaryCodecWhenTheSessionInputCannotFe
     EXPECT_EQ(plan.reject, aqua::net::StreamReject::None) << plan.detail;
     EXPECT_TRUE(plan.caps.allow_pcm);
     EXPECT_FALSE(plan.caps.allow_opus);
+}
+
+TEST(ServerRuntimeConfigTest, OpusSessionNormalizesNonCodecCaptureEncoding)
+{
+    asio::io_context io;
+    aqua::test::IoThread io_thread(io);
+    auto cfg = make_valid_config();
+    cfg.format = aqua::audio::AudioFormat { aqua::audio::AudioEncoding::PCM_S32LE, 2, 48000 };
+    cfg.packet_frames = 0;
+    cfg.default_codec = aqua::audio::MediaCodecKind::Opus;
+    cfg.default_opus_packet_duration_ms = 5.0;
+    cfg.allow_pcm_connection = true;
+    cfg.allow_opus_connection = true;
+    cfg.ipv4 = "127.0.0.1";
+    cfg.ipv6.clear();
+    cfg.udp_port = find_free_udp_port();
+    cfg.tcp_port = find_free_tcp_port();
+    ASSERT_NE(cfg.udp_port, 0u);
+    ASSERT_NE(cfg.tcp_port, 0u);
+
+    auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+    MockCapture* mock = nullptr;
+    ServerRuntimeTestAccess::set_capture(*runtime, make_mock_capture_manager(mock));
+    ASSERT_NE(mock, nullptr);
+    ASSERT_TRUE(runtime->start()) << runtime->last_start_error();
+
+    const auto snapshot = runtime->take_diagnostics_snapshot();
+    EXPECT_EQ(snapshot.capture_format.encoding, aqua::audio::AudioEncoding::PCM_S32LE);
+    EXPECT_EQ(snapshot.audio_format.encoding, aqua::audio::AudioEncoding::PCM_F32LE);
+    EXPECT_EQ(snapshot.audio_format.sample_rate, 48000u);
+    EXPECT_TRUE(snapshot.allow_pcm_connection);
+    EXPECT_TRUE(snapshot.allow_opus_connection);
+    EXPECT_TRUE(snapshot.disabled_codec_detail.empty());
+
+    std::vector<std::byte> block(240 * 2 * sizeof(std::int32_t), std::byte { });
+    mock->emit_block(block);
+    const auto after = runtime->take_diagnostics_snapshot();
+    EXPECT_EQ(after.packetizer.input_blocks, 1u);
+    EXPECT_EQ(after.packetizer.frames_emitted, 240u);
+
+    runtime->stop();
+    EXPECT_EQ(runtime->state(), aqua::runtime::RuntimeState::Stopped);
 }
 
 TEST(ServerRuntimeConfigTest, RejectsInvalidDefaultPacketDurations)

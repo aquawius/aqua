@@ -150,17 +150,25 @@ conceal，形成双补偿；合成静音抹掉“源停顿”与“网络丢包�
 **决策**：
 
 - 服务端会话格式是契约；客户端后端不支持就拒绝启动，不偷偷转换。
+- Linux/PipeWire 采集与 WASAPI 对齐：默认格式取设备节点 `SPA_PARAM_EnumFormat` 默认值（不是固定 F32/2ch/48k），
+  采集严格校验请求格式并在不支持时返回 `FormatUnsupported`，设置 `stream.dont-remix=true`；播放按会话格式打开，
+  由 PipeWire graph 做必要转换；`--request-audio-*` 仅作显式会话格式覆盖。
+- Opus 会话保持原生采集：原生编码非 s16/f32 时，采集线程先位深归一化到 F32，再按需经服务端 SRC 到 48k；
+  PCM 会话不做任何格式/采样率转换。
 - 不做 WASAPI Exclusive / Android Exclusive；两端都走 shared/non-exclusive 低延迟路径。
 - 设备故障只由 `DeviceDisconnected` 与设备集合/默认设备变化触发；禁止用静音、低能量、“长时间无音频”推断设备坏了。
 - 切换事务遵守四条不变量：会话存活、格式不可变、端点可替换、时间线连续。
 - capture 的 pinned 源丢失是严格 Fatal（不静默换源）；playback 侧才允许候选链降级。
 
 **为什么**：隐式转换会把配置错误伪装成合法音频；独占模式与“稳定系统音频播放” 目标冲突；用静音推断设备故障会在 loopback
-合法静默时误杀会话。四条不变量保证切换不会变成“会话重建”。
+合法静默时误杀会话。四条不变量保证切换不会变成“会话重建”。PCM 采集原生格式可把转换限制在客户端一侧（最多一次）；Opus
+因编码器输入只接受 s16/f32 且固定 48k，允许采集线程做位深归一化 + 服务端 SRC。
 
 **当前落点**：`audio/playback/playback_config.h`、
 `audio/capture/capture_config.h`、`audio/devices/route_policy.h`、
-`audio/playback/playback_manager.{h,cpp}`、`audio/capture/capture_manager.cpp`。
+`audio/playback/playback_manager.{h,cpp}`、`audio/capture/capture_manager.cpp`、
+`audio/devices/pipewire/`、`audio/capture/pipewire/pipewire_audio_capture.cpp`、
+`audio/format/pcm_format_converter.{h,cpp}`、`runtime/server_runtime.cpp`。
 
 **不要重新引入**：会话格式热切换；用静音/能量推断设备故障；切换时重置 seq/ 时间线；playback 失败直接 Fatal（候选链应先降级）。
 

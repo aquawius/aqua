@@ -8,6 +8,7 @@
 #include "aqua/audio/capture/capture_manager.h"
 #include "aqua/audio/capture/capture_timeline.h"
 #include "aqua/audio/devices/audio_device_manager.h"
+#include "aqua/audio/format/pcm_format_converter.h"
 #include "aqua/audio/format/sample_rate_converter.h"
 #include "aqua/audio/buffer/audio_block_ring.h"
 #include "aqua/runtime/server_diagnostics_snapshot.h"
@@ -215,10 +216,15 @@ private:
     std::optional<audio::AudioDeviceId> effective_capture_device_;
     // **设备格式**（采集后端实际给的）与会话格式是两个概念：
     //   capture_format_   = 设备/混音格式，采集块的数据就是这个几何；
-    //   effective_format_ = 会话格式，编码器与 packetizer 认它；Opus 会话固定 48 kHz。
-    // 两者采样率不同时由 resampler_ 在采集回调里转换。
+    //   effective_format_ = 会话格式，编码器与 packetizer 认它；Opus 会话固定 48 kHz、
+    //                       编码为 s16/f32。
+    // 两者采样率/编码不同时由 resampler_/pcm_format_converter_ 在采集回调里转换。
     audio::AudioFormat capture_format_;
     audio::AudioFormat effective_format_;
+    // Opus 会话需要 s16/f32 输入：原生采集编码不是 s16/f32 时先做位深归一化，
+    // 再交给 resampler_（若采样率也不同）。两者都在采集 RT 上无分配运行。
+    std::unique_ptr<audio::PcmFormatConverter> pcm_format_converter_;
+    std::vector<std::byte> format_convert_scratch_;
     std::unique_ptr<audio::SampleRateConverter> resampler_;
     // 转换的输出暂存（只在采集线程用）：一帧最多多少字节由会话格式 × 块帧数决定，
     // 块是变长的，所以按"最大块 + 换算余量"预留。

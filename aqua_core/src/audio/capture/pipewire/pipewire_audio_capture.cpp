@@ -1,6 +1,7 @@
 #include "audio/capture/pipewire/pipewire_audio_capture.h"
 
 #include "audio/devices/pipewire/pipewire_common.h"
+#include "audio/devices/pipewire/pipewire_device_manager.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/logger/logger.h"
 #include "aqua/util/steady_time.h"
@@ -55,12 +56,24 @@ std::expected<void, AudioError> PipeWireAudioCapture::start(
     if (!block_callback) return std::unexpected(AudioError::InvalidArgument);
     const AudioDeviceDirection direction = config.source == AudioCaptureSource::OUTPUT_LOOPBACK
         ? AudioDeviceDirection::OUTPUT : AudioDeviceDirection::INPUT;
-    AudioFormat requested = config.format.value_or(AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 });
-    if (!requested.is_valid()) return std::unexpected(AudioError::InvalidArgument);
-    if (!to_spa_format(requested.encoding)) return std::unexpected(AudioError::FormatUnsupported);
-    if (config.route.is_pinned()) {
-        const auto resolved = device_manager_.resolve(direction, config.route.endpoint_request());
-        if (!resolved) return std::unexpected(resolved.error());
+    const auto resolved = device_manager_.resolve(direction, config.route.endpoint_request());
+    if (!resolved) return std::unexpected(resolved.error());
+    std::optional<AudioFormat> requested = config.format;
+    if (!requested) {
+        const auto default_format = device_manager_.default_format(direction, resolved->id);
+        if (!default_format) return std::unexpected(default_format.error());
+        requested = *default_format;
+    }
+    if (!requested->is_valid()) return std::unexpected(AudioError::InvalidArgument);
+    if (!to_spa_format(requested->encoding)) return std::unexpected(AudioError::FormatUnsupported);
+    if (const auto* pipewire_manager
+        = dynamic_cast<const PipeWireAudioDeviceManager*>(&device_manager_)) {
+        if (!pipewire_manager->supports_format(direction, resolved->id, *requested)) {
+            log_warn_fmt("event=capture.start_rejected backend=pipewire reason=format_unsupported device=\"{}\" encoding={} channels={} sample_rate_hz={}",
+                aqua::log_quote(resolved->id.value()), static_cast<int>(requested->encoding),
+                requested->channels, requested->sample_rate);
+            return std::unexpected(AudioError::FormatUnsupported);
+        }
     }
 
     try {
@@ -68,7 +81,7 @@ std::expected<void, AudioError> PipeWireAudioCapture::start(
         block_callback_ = std::move(block_callback);
         event_callback_ = std::move(event_callback);
         state_callback_ = std::move(state_callback);
-        format_ = requested;
+        format_ = *requested;
         frame_bytes_ = format_.frame_bytes();
         const auto latency_frames = resolve_latency_frames(format_, config.frames_per_buffer);
         const auto latency = latency_fraction(latency_frames, format_.sample_rate);
@@ -138,6 +151,7 @@ std::expected<void, AudioError> PipeWireAudioCapture::start(
             return std::unexpected(AudioError::BackendFailed);
         }
         pw_properties_set(properties, PW_KEY_NODE_LATENCY, latency.c_str());
+        pw_properties_set(properties, PW_KEY_STREAM_DONT_REMIX, "true");
         if (config.route.is_pinned()) {
             const auto requested_device = config.route.endpoint_request();
             pw_properties_set(properties, PW_KEY_TARGET_OBJECT, requested_device->value().c_str());

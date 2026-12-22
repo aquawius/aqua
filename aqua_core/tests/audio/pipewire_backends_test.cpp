@@ -124,26 +124,46 @@ TEST(PipeWireBackendTest, CaptureStartStopCyclesStopCallbacks)
 {
     pipewire::PipeWireAudioDeviceManager devices;
     if (!pipewire_session_available(devices)) GTEST_SKIP() << "PipeWire session unavailable";
-    if (!devices.resolve(AudioDeviceDirection::INPUT, std::nullopt).has_value()) {
-        GTEST_SKIP() << "No default input device";
+    const auto default_format = devices.default_format(AudioDeviceDirection::INPUT, std::nullopt);
+    if (!default_format) {
+        GTEST_SKIP() << "No default input format: " << audio_error_name(default_format.error());
     }
 
     pipewire::PipeWireAudioCapture capture(devices);
     AudioCaptureConfig config;
     config.source = AudioCaptureSource::INPUT_DEVICE;
-    config.format = AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 };
+    config.format = *default_format;
 
     for (int cycle = 0; cycle < 2; ++cycle) {
         std::atomic<std::uint64_t> callbacks { 0 };
         const auto started = capture.start(config,
             [&callbacks](const AudioBlock&) noexcept { callbacks.fetch_add(1, std::memory_order_relaxed); });
         ASSERT_TRUE(started.has_value()) << (started ? "ok" : audio_error_name(started.error()));
+        EXPECT_EQ(capture.info().format, *default_format);
         ASSERT_TRUE(wait_until([&callbacks] { return callbacks.load(std::memory_order_relaxed) > 0; }, 2s));
         capture.stop();
         const auto after_stop = callbacks.load(std::memory_order_acquire);
         std::this_thread::sleep_for(50ms);
         EXPECT_EQ(callbacks.load(std::memory_order_acquire), after_stop);
     }
+}
+
+TEST(PipeWireBackendTest, CaptureRejectsFormatNotAdvertisedByDevice)
+{
+    pipewire::PipeWireAudioDeviceManager devices;
+    if (!pipewire_session_available(devices)) GTEST_SKIP() << "PipeWire session unavailable";
+    const auto default_format = devices.default_format(AudioDeviceDirection::INPUT, std::nullopt);
+    if (!default_format) GTEST_SKIP() << "No default input format";
+
+    pipewire::PipeWireAudioCapture capture(devices);
+    AudioCaptureConfig config;
+    config.source = AudioCaptureSource::INPUT_DEVICE;
+    config.format = AudioFormat { AudioEncoding::PCM_U8, 7, 12345 };
+
+    const auto started = capture.start(config, [](const AudioBlock&) noexcept { });
+    ASSERT_FALSE(started.has_value());
+    EXPECT_EQ(started.error(), AudioError::FormatUnsupported);
+    EXPECT_FALSE(capture.is_running());
 }
 
 TEST(PipeWireBackendTest, PlaybackStartStopCyclesStopCallbacks)

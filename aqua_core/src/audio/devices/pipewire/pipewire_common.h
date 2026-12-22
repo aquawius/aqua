@@ -34,6 +34,18 @@ inline void ensure_pipewire_initialized() noexcept
     return std::nullopt;
 }
 
+[[nodiscard]] inline std::optional<AudioEncoding> from_spa_format(spa_audio_format format) noexcept
+{
+    switch (format) {
+    case SPA_AUDIO_FORMAT_U8: return AudioEncoding::PCM_U8;
+    case SPA_AUDIO_FORMAT_S16_LE: return AudioEncoding::PCM_S16LE;
+    case SPA_AUDIO_FORMAT_S24_LE: return AudioEncoding::PCM_S24LE;
+    case SPA_AUDIO_FORMAT_S32_LE: return AudioEncoding::PCM_S32LE;
+    case SPA_AUDIO_FORMAT_F32_LE: return AudioEncoding::PCM_F32LE;
+    default: return std::nullopt;
+    }
+}
+
 // 0 = 由后端选择低延迟粒度：PipeWire 默认 client.conf 是 1024/48000（约 21ms），
 // 这里显式请求 5ms，使回调块与 WASAPI 最小周期 / AAudio 2-burst 保持同一量级。
 inline constexpr std::uint32_t kDefaultLatencyMs = 5;

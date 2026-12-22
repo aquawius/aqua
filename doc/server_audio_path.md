@@ -15,6 +15,7 @@ pacing/分片/扇出。系统级的线程、所有权与失败模型见
 ```text
 WASAPI Capture RT（MMCSS，事件驱动）
   → on_capture_block
+      → [仅 Opus 会话且原生编码非 s16/f32] 采集线程位深归一化（→F32，预分配 scratch）
       → [仅 Opus 会话且设备采样率 ≠ 48k] 采集线程内流式 SRC（预分配 scratch）
       → CaptureTimeline::push
           ├─ 块级 QPC 缺口 ≥ 1ms → sink.skip(帧)（单次上限 1s）
@@ -148,12 +149,15 @@ WASAPI Capture RT（MMCSS，事件驱动）
 - `effective_format_`（采样率/声道/编码）在构造期解析一次，会话内不可变。`ServerRuntime`
   只维护一个块环，不存在按采样率分族的第二套缓冲或第二个生产者。
 - `capture_format_` 是采集设备原生格式，`effective_format_` 是会话/编码格式：
-    - PCM 会话：两者相等，PCM 直通，不做 SRC。
-    - Opus 会话：会话采样率固定 48 kHz；设备采样率不同时，在 **采集线程**上用预分配的流式 SRC 转成会话率。SRC 的 group
-      delay 只在启动日志中给出；它不属于块龄/环积压/编码这三段服务端延迟账本，不能把它当成已计量的端到端延迟。
-- 设备采样率与会话采样率相同时不创建 SRC；PCM 会话永远不创建 SRC。
-- SRC scratch 按约 100ms 输出预留。`process()` 必须整块消费输入；输出空间不足时只消费
-  部分输入并计数/告警（正常配置不会发生）。这是配置/几何错误信号，不是正常路径。
+    - PCM 会话：两者相等，PCM 直通，不做格式/采样率转换。
+    - Opus 会话：会话采样率固定 48 kHz，编码固定为 s16 或 f32；设备采样率不同时，在 **采集线程**上用预分配的
+      流式 SRC 转成会话率。原生采集编码不是 s16/f32（如 S32/S24/U8）时，先在采集线程用 `PcmFormatConverter`
+      做位深归一化到 F32，再进入 SRC。SRC 的 group delay 只在启动日志中给出；它不属于块龄/环积压/编码这三段
+      服务端延迟账本，不能把它当成已计量的端到端延迟。
+- 设备采样率与会话采样率相同时不创建 SRC；PCM 会话永远不创建 SRC。位深转换只在
+  `capture_format_.encoding != effective_format_.encoding`（Opus 会话的原生非 s16/f32 采集）时创建。
+- SRC/位深转换 scratch 均按约 100ms（至少 4096 帧）输入/输出预留。`process()` 必须整块消费输入；输出空间不足时
+  只消费部分输入并计数/告警（正常配置不会发生）。这是配置/几何错误信号，不是正常路径。
 - 采集启动后还会校验后端实际选择的格式；与钉住的 `capture_format_` 不一致则 Server 启动失败，绝不静默改变流几何。
 
 ### 4.2 块环与跳变历史
@@ -173,8 +177,9 @@ WASAPI Capture RT（MMCSS，事件驱动）
 
 - 会话采样率与声道固定；每条客户端流可以选择 PCM/Opus、自己的打包时长（capability
   `per_stream_packet_duration` 为 true）与 Opus 码率。采样率/声道不匹配的请求直接结构化拒绝。
-- Opus 流要求会话为 48 kHz、编码为 s16/f32、帧长属于 2.5/5/10/20ms 产品档位。 PCM 流要求与会话同编码（不做位深转换）。PCM
-  会话可以同时服务 PCM 直通流与 Opus 重编码流； Opus 会话也可以给客户端一条 PCM 直通流（同一份 48k 会话 PCM）。
+- Opus 流要求会话为 48 kHz、编码为 s16/f32、帧长属于 2.5/5/10/20ms 产品档位。 PCM 流要求与会话同编码（不做位深转换）。
+  PCM 会话可以同时服务 PCM 直通流与 Opus 重编码流（会话编码须为 s16/f32）； Opus 会话也可以给客户端一条 PCM
+  直通流（同一份 48k 会话 PCM，编码为 s16/f32）。
 - 流表按 `StreamKey`（codec/采样率/声道/编码/打包微秒/码率）复用：配置完全相同的客户端共享一个编码器、一个 SSRC、一份
   datagram 扇出。最多 8 条不同配置的流，超出返回
   `stream_limit_reached`。

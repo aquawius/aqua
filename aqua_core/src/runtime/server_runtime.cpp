@@ -8,6 +8,7 @@
 #include "aqua/session/stream_profile.h"
 #include "aqua/util/steady_time.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <format>
 #include <limits>
@@ -76,7 +77,8 @@ namespace {
     }
 
     // 会话格式（编码器与 packetizer 认的几何）。Opus 只能 48 kHz，所以设备是 44.1k
-    // 时会话仍是 48k，差异由采集侧的 resampler 消化。
+    // 时会话仍是 48k，差异由采集侧的 resampler 消化。Opus 编码器只接受 s16/f32 输入；
+    // 原生采集是其它位深时，会话输入编码取 F32，由采集线程先做位深归一化。
     [[nodiscard]] audio::AudioFormat session_format_for(
         const audio::AudioFormat& capture, audio::MediaCodecKind codec) noexcept
     {
@@ -85,6 +87,10 @@ namespace {
         }
         auto session = capture;
         session.sample_rate = config::DEFAULT_AUDIO_SAMPLE_RATE;
+        if (session.encoding != audio::AudioEncoding::PCM_S16LE
+            && session.encoding != audio::AudioEncoding::PCM_F32LE) {
+            session.encoding = audio::AudioEncoding::PCM_F32LE;
+        }
         return session;
     }
 
@@ -583,6 +589,38 @@ bool ServerRuntime::start_impl()
     // 不同格式，由下方 post-start 格式校验拒绝（info() 要 start 后才可得）。
     // 设备与会话采样率不同 → 建一个流式转换器。只在 Opus 会话 + 非 48k 设备
     // 时出现；PCM 会话恒等，不建转换器也就没有额外延迟。
+    // 原生采集编码不是 s16/f32 时，Opus 会话先做位深归一化（S32/S24/U8 → F32），
+    // 再按需进入 Speex SRC；PCM 会话编码恒等，不创建位深转换器。
+    if (capture_format_.is_valid() && capture_format_.encoding != effective_format_.encoding) {
+        if (capture_format_.channels != effective_format_.channels) {
+            log_error_fmt("event=server.format_convert_config_failed input_channels={} output_channels={}",
+                capture_format_.channels, effective_format_.channels);
+            return fail_start("启动失败");
+        }
+        const audio::PcmFormatConverterConfig convert_cfg {
+            .channels = capture_format_.channels,
+            .input_encoding = capture_format_.encoding,
+            .output_encoding = effective_format_.encoding,
+        };
+        auto created = audio::PcmFormatConverter::create(convert_cfg);
+        if (!created) {
+            log_error_fmt("event=server.format_convert_config_failed input_encoding={} output_encoding={} err={}",
+                static_cast<int>(capture_format_.encoding),
+                static_cast<int>(effective_format_.encoding),
+                audio::audio_error_name(created.error()));
+            return fail_start("启动失败");
+        }
+        pcm_format_converter_ = std::move(*created);
+        const auto max_frames = std::max<std::uint32_t>(capture_format_.sample_rate / 10, 4096u);
+        format_convert_scratch_.assign(
+            static_cast<std::size_t>(max_frames) * effective_format_.frame_bytes(),
+            std::byte { });
+        log_info_fmt("event=server.format_convert input_encoding={} output_encoding={} channels={} codec={}",
+            static_cast<int>(capture_format_.encoding),
+            static_cast<int>(effective_format_.encoding),
+            capture_format_.channels,
+            audio::media_codec_kind_name(config_.default_codec));
+    }
     if (capture_format_.sample_rate != effective_format_.sample_rate) {
         const audio::SampleRateConverterConfig conv_cfg {
             .input_rate = capture_format_.sample_rate,

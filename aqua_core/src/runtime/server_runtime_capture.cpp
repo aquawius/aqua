@@ -87,21 +87,47 @@ void ServerRuntime::on_capture_block(const audio::AudioBlock& block) noexcept
     // 块龄：块首样本的采集时刻。包从"被采集"到"入队"的延迟由它给出上界
     // （包首样本在块内还要再晚 offset），这是"引擎块大小"对延迟的直接贡献。
     const auto block_qpc_ns = block.qpc_ns;
-    // 设备采样率 ≠ 会话采样率时先转换。转换在**采集线程**上做：流式、无分配
-    // （输出写进启动时预留的 resample_scratch_），且时间线看到的帧数与会话率一致。
+    // Opus 会话下原生采集编码可能不是 s16/f32：先在采集线程做位深归一化，
+    // 再按需做采样率转换；PCM 会话两者都不存在，原样直通。
     audio::AudioBlock converted = block;
-    if (resampler_ && !block.data.empty()) {
+    if (pcm_format_converter_ && !block.data.empty()) {
         const auto in_frame_bytes = capture_format_.frame_bytes();
         const auto out_frame_bytes = effective_format_.frame_bytes();
         if (in_frame_bytes == 0 || out_frame_bytes == 0) {
             return;
         }
+        const auto capacity_frames = format_convert_scratch_.size() / out_frame_bytes;
+        const auto progress = pcm_format_converter_->process(block.data,
+            std::span(format_convert_scratch_).first(capacity_frames * out_frame_bytes));
+        const auto expected_frames = block.data.size() / in_frame_bytes;
+        if (progress.consumed_frames < expected_frames) {
+            resample_short_consumed_.fetch_add(
+                expected_frames - progress.consumed_frames, std::memory_order_relaxed);
+        }
+        if (progress.produced_frames == 0) {
+            return;
+        }
+        if (progress.produced_frames > capacity_frames) {
+            return; // 防御性：process 不会写出超过 span
+        }
+        converted.data = std::span<const std::byte>(format_convert_scratch_.data(),
+            static_cast<std::size_t>(progress.produced_frames) * out_frame_bytes);
+        converted.frames = progress.produced_frames;
+    }
+    // 设备采样率 ≠ 会话采样率时转换成会话率。转换在**采集线程**上做：流式、无分配
+    // （输出写进启动时预留的 resample_scratch_），且时间线看到的帧数与会话率一致。
+    if (resampler_ && !converted.data.empty()) {
+        const auto in_frame_bytes = effective_format_.frame_bytes();
+        const auto out_frame_bytes = effective_format_.frame_bytes();
+        if (in_frame_bytes == 0 || out_frame_bytes == 0) {
+            return;
+        }
         const auto capacity_frames = resample_scratch_.size() / out_frame_bytes;
-        const auto progress = resampler_->process(block.data,
+        const auto progress = resampler_->process(converted.data,
             std::span(resample_scratch_).first(capacity_frames * out_frame_bytes));
         // 输入必须被整块消费：speexdsp 在输出空间不足时会只吃一部分，
         // 剩下的会随本次回调的视图一起消失。RT 只计数，控制线程节流告警。
-        record_resample_progress(block.data, in_frame_bytes, progress);
+        record_resample_progress(converted.data, in_frame_bytes, progress);
         if (progress.produced_frames > capacity_frames) {
             // 不可能：process 不会写出超过 span。防御性。
             return;

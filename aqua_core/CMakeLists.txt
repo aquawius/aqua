@@ -170,6 +170,7 @@ add_library(aqua_core_media STATIC
         src/audio/buffer/audio_block_ring.cpp
         src/audio/buffer/stream_packetizer.cpp
         src/audio/format/sample_rate_converter.cpp
+        src/audio/format/pcm_format_converter.cpp
 )
 target_link_libraries(aqua_core_media
         PUBLIC aqua_core_media_headers

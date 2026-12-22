@@ -1,10 +1,13 @@
 #include "audio/devices/pipewire/pipewire_device_manager.h"
 
 #include "audio/devices/pipewire/pipewire_common.h"
+#include "audio/devices/pipewire/pipewire_format_caps.h"
 #include "aqua/logger/logger.h"
 
-#include <pipewire/pipewire.h>
 #include <pipewire/extensions/metadata.h>
+#include <pipewire/node.h>
+#include <pipewire/pipewire.h>
+#include <spa/param/param.h>
 #include <spa/utils/dict.h>
 #include <spa/utils/hook.h>
 #include <spa/utils/json.h>
@@ -12,8 +15,9 @@
 #include <algorithm>
 #include <charconv>
 #include <cerrno>
+#include <cstdint>
+#include <deque>
 #include <expected>
-#include <mutex>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -23,15 +27,34 @@
 namespace aqua::audio::pipewire {
 namespace {
 
-struct NodeRecord {
+struct NodeState {
     AudioDevice device;
     int priority = 0;
+    PipeWireFormatCaps caps;
+    pw_node* proxy = nullptr;
+    spa_hook hook {};
+    bool hook_added = false;
+};
+
+struct DeviceSnapshot {
+    AudioDevice device;
+    int priority = 0;
+    PipeWireFormatCaps caps;
 };
 
 class Query final {
 public:
+    explicit Query(bool query_formats) noexcept
+        : query_formats_(query_formats)
+    {
+    }
+
     ~Query()
     {
+        for (auto& node : nodes_) {
+            if (node.hook_added) spa_hook_remove(&node.hook);
+            if (node.proxy != nullptr) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(node.proxy));
+        }
         if (metadata_hook_added_) spa_hook_remove(&metadata_hook_);
         if (metadata_ != nullptr) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(metadata_));
         if (registry_hook_added_) spa_hook_remove(&registry_hook_);
@@ -88,34 +111,36 @@ public:
         return done_ && !failed_;
     }
 
-    std::vector<AudioDevice> devices(AudioDeviceDirection direction) const
+    std::vector<DeviceSnapshot> devices(AudioDeviceDirection direction) const
     {
-        std::vector<NodeRecord> selected;
+        std::vector<DeviceSnapshot> selected;
         for (const auto& node : nodes_) {
-            if (node.device.direction == direction) selected.push_back(node);
+            if (node.device.direction == direction) {
+                selected.push_back(DeviceSnapshot { .device = node.device,
+                    .priority = node.priority, .caps = node.caps });
+            }
         }
         if (!selected.empty()) {
-            auto best = std::max_element(selected.begin(), selected.end(),
-                [](const auto& a, const auto& b) { return a.priority < b.priority; });
             const bool default_seen = direction == AudioDeviceDirection::OUTPUT
                 ? default_sink_seen_ : default_source_seen_;
             const auto& default_name = direction == AudioDeviceDirection::OUTPUT
                 ? default_sink_ : default_source_;
             const auto configured = std::find_if(selected.begin(), selected.end(),
-                [&](const auto& node) { return node.device.id.value() == default_name; });
+                [&](const auto& entry) { return entry.device.id.value() == default_name; });
             if (configured != selected.end()) {
                 configured->device.is_default = true;
             } else if (!default_seen) {
                 // Only invent a priority-based default when the session manager
                 // exposed no default metadata at all. A configured default that
                 // points at a missing node is an honest "no default" state.
+                auto best = std::max_element(selected.begin(), selected.end(),
+                    [](const DeviceSnapshot& a, const DeviceSnapshot& b) {
+                        return a.priority < b.priority;
+                    });
                 best->device.is_default = true;
             }
         }
-        std::vector<AudioDevice> result;
-        result.reserve(selected.size());
-        for (auto& node : selected) result.push_back(std::move(node.device));
-        return result;
+        return selected;
     }
 
     bool permission_denied() const noexcept { return permission_denied_; }
@@ -131,17 +156,42 @@ private:
     static void on_done(void* data, uint32_t id, int seq)
     {
         auto& self = *static_cast<Query*>(data);
-        if (id == PW_ID_CORE && seq == self.sync_seq_) {
-            // The metadata binding is made while processing registry globals.
-            // Wait for its initial properties as well as the registry snapshot.
-            if (self.metadata_ != nullptr && !self.metadata_synced_) {
-                self.metadata_synced_ = true;
+        if (id != PW_ID_CORE || seq != self.sync_seq_) return;
+        // The metadata binding is made while processing registry globals.
+        // Wait for its initial properties as well as the registry snapshot.
+        if (self.metadata_ != nullptr && !self.metadata_synced_) {
+            self.metadata_synced_ = true;
+            self.sync_seq_ = pw_core_sync(self.core_, PW_ID_CORE, 0);
+            if (self.sync_seq_ >= 0) return;
+            self.failed_ = true;
+        }
+        if (self.query_formats_ && !self.params_requested_ && !self.nodes_.empty()) {
+            self.params_requested_ = true;
+            bool requested = false;
+            for (auto& node : self.nodes_) {
+                if (node.proxy != nullptr
+                    && pw_node_enum_params(node.proxy, 0, SPA_PARAM_EnumFormat, 0, 1, nullptr) >= 0) {
+                    requested = true;
+                }
+            }
+            if (requested) {
                 self.sync_seq_ = pw_core_sync(self.core_, PW_ID_CORE, 0);
                 if (self.sync_seq_ >= 0) return;
                 self.failed_ = true;
             }
-            self.done_ = true;
-            pw_main_loop_quit(self.loop_);
+        }
+        self.done_ = true;
+        pw_main_loop_quit(self.loop_);
+    }
+
+    static void on_node_param(void* data, int, uint32_t id, uint32_t index,
+        uint32_t, const spa_pod* param)
+    {
+        if (id != SPA_PARAM_EnumFormat || index != 0 || param == nullptr) return;
+        auto& node = *static_cast<NodeState*>(data);
+        try {
+            merge_format_caps(node.caps, param);
+        } catch (...) {
         }
     }
 
@@ -225,7 +275,7 @@ private:
                 (void)std::from_chars(value, value + std::char_traits<char>::length(value), priority);
             }
             const char* description = spa_dict_lookup(props, PW_KEY_NODE_DESCRIPTION);
-            self.nodes_.push_back(NodeRecord {
+            self.nodes_.push_back(NodeState {
                 .device = AudioDevice {
                     .id = AudioDeviceId(node_name),
                     .name = description != nullptr && description[0] != '\0' ? description : node_name,
@@ -234,6 +284,21 @@ private:
                 },
                 .priority = priority,
             });
+            if (self.query_formats_) {
+                auto& node = self.nodes_.back();
+                node.proxy = static_cast<pw_node*>(pw_registry_bind(self.registry_, id,
+                    PW_TYPE_INTERFACE_Node, std::min(version, uint32_t{PW_VERSION_NODE}), 0));
+                if (node.proxy != nullptr) {
+                    static const pw_node_events node_events {
+                        .version = PW_VERSION_NODE_EVENTS,
+                        .info = nullptr,
+                        .param = on_node_param,
+                    };
+                    if (pw_node_add_listener(node.proxy, &node.hook, &node_events, &node) >= 0) {
+                        node.hook_added = true;
+                    }
+                }
+            }
         } catch (...) {
             self.failed_ = true;
         }
@@ -252,6 +317,8 @@ private:
     bool registry_hook_added_ = false;
     bool metadata_hook_added_ = false;
     bool metadata_synced_ = false;
+    bool query_formats_ = false;
+    bool params_requested_ = false;
     bool done_ = false;
     bool failed_ = false;
     bool permission_denied_ = false;
@@ -260,15 +327,16 @@ private:
     std::string default_source_;
     bool default_sink_seen_ = false;
     bool default_source_seen_ = false;
-    std::vector<NodeRecord> nodes_;
+    std::deque<NodeState> nodes_;
 };
 
-std::expected<std::vector<AudioDevice>, AudioError> query_devices(AudioDeviceDirection direction)
+std::expected<std::vector<DeviceSnapshot>, AudioError> query_devices(
+    AudioDeviceDirection direction, bool with_formats)
 {
     if (direction != AudioDeviceDirection::INPUT && direction != AudioDeviceDirection::OUTPUT) {
         return std::unexpected(AudioError::InvalidArgument);
     }
-    Query query;
+    Query query(with_formats);
     if (!query.run()) {
         log_debug_fmt("event=device.enumerate_failed backend=pipewire permission_denied={}",
             query.permission_denied());
@@ -277,6 +345,14 @@ std::expected<std::vector<AudioDevice>, AudioError> query_devices(AudioDeviceDir
                 : AudioError::BackendFailed);
     }
     return query.devices(direction);
+}
+
+std::vector<AudioDevice> devices_from_snapshots(const std::vector<DeviceSnapshot>& snapshots)
+{
+    std::vector<AudioDevice> devices;
+    devices.reserve(snapshots.size());
+    for (const auto& snapshot : snapshots) devices.push_back(snapshot.device);
+    return devices;
 }
 
 } // namespace
@@ -299,9 +375,29 @@ std::optional<AudioDevice> PipeWireAudioDeviceManager::default_device(AudioDevic
 std::expected<AudioFormat, AudioError> PipeWireAudioDeviceManager::default_format(
     AudioDeviceDirection direction, const std::optional<AudioDeviceId>& requested) const
 {
-    const auto device = resolve(direction, requested);
-    if (!device) return std::unexpected(device.error());
+    auto snapshots = query_devices(direction, true);
+    if (!snapshots) return std::unexpected(snapshots.error());
+    const auto it = requested && !requested->empty()
+        ? std::find_if(snapshots->begin(), snapshots->end(),
+              [&](const DeviceSnapshot& entry) { return entry.device.id == *requested; })
+        : std::find_if(snapshots->begin(), snapshots->end(),
+              [](const DeviceSnapshot& entry) { return entry.device.is_default; });
+    if (it == snapshots->end()) return std::unexpected(AudioError::DeviceNotFound);
+    if (it->caps.default_format) return *it->caps.default_format;
+    log_debug_fmt("event=device.default_format_fallback backend=pipewire direction={} device=\"{}\"",
+        static_cast<int>(direction), aqua::log_quote(it->device.id.value()));
     return AudioFormat { .encoding = AudioEncoding::PCM_F32LE, .channels = 2, .sample_rate = 48000 };
+}
+
+bool PipeWireAudioDeviceManager::supports_format(AudioDeviceDirection direction,
+    const AudioDeviceId& device_id, const AudioFormat& format) const
+{
+    auto snapshots = query_devices(direction, true);
+    if (!snapshots) return false;
+    const auto it = std::find_if(snapshots->begin(), snapshots->end(),
+        [&](const DeviceSnapshot& entry) { return entry.device.id == device_id; });
+    if (it == snapshots->end()) return false;
+    return it->caps.supports(format);
 }
 
 std::expected<AudioDevice, AudioError> PipeWireAudioDeviceManager::resolve(
@@ -326,7 +422,9 @@ std::expected<AudioDevice, AudioError> PipeWireAudioDeviceManager::resolve(
 std::expected<std::vector<AudioDevice>, AudioError>
 PipeWireAudioDeviceManager::enumerate_checked(AudioDeviceDirection direction) const
 {
-    return query_devices(direction);
+    auto snapshots = query_devices(direction, false);
+    if (!snapshots) return std::unexpected(snapshots.error());
+    return devices_from_snapshots(*snapshots);
 }
 
 } // namespace aqua::audio::pipewire
