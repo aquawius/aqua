@@ -63,7 +63,7 @@ Fatal，播放侧要求降级到系统默认。这个差异由 `RouteLossAction`
   WirePlumber `default` metadata 的 `default.audio.sink` / `default.audio.source`；metadata 完全不可用时才按
   `priority.session` 兜底，metadata 指定了不存在的默认节点时返回“无默认”，不伪造默认设备。
 - `default_format` 查询目标节点全部 `SPA_PARAM_EnumFormat` 对象并按独立能力组合校验默认值（如 `S32LE/2ch/48k`），
-  不再硬编码；查询失败或无法解析时回退 `F32/2ch/48k` 并告警。
+  不再硬编码；节点未暴露可解析能力时回退 `F32/2ch/48k` 并告警，PipeWire 会话查询失败则返回错误。
 - 采集严格校验请求格式是否在 `EnumFormat` 支持集合内，不支持返回 `FormatUnsupported`；流设
   `stream.dont-remix=true`。节点未暴露可解析能力时按兜底格式允许通过。
 - 播放按会话格式打开，由 PipeWire graph 做必要转换；不要求设备原生格式。

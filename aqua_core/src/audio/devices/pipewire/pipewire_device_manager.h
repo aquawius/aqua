@@ -9,9 +9,13 @@ public:
     [[nodiscard]] std::expected<AudioFormat, AudioError> default_format(
         AudioDeviceDirection direction, const std::optional<AudioDeviceId>& requested) const override;
     // Strict-native check against the node's advertised SPA_PARAM_EnumFormat.
-    // Returns true when the node did not expose parseable format capabilities.
-    [[nodiscard]] bool supports_format(AudioDeviceDirection direction,
-        const AudioDeviceId& device_id, const AudioFormat& format) const;
+    // Returns false when the format is not advertised; returns true when the
+    // node did not expose parseable format capabilities. A failed PipeWire
+    // query is returned as an error rather than being misreported as an
+    // unsupported format.
+    [[nodiscard]] std::expected<bool, AudioError> supports_format(
+        AudioDeviceDirection direction, const AudioDeviceId& device_id,
+        const AudioFormat& format) const;
     [[nodiscard]] std::expected<AudioDevice, AudioError> resolve(
         AudioDeviceDirection direction, const std::optional<AudioDeviceId>& requested) const override;
     [[nodiscard]] std::expected<std::vector<AudioDevice>, AudioError>

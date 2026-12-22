@@ -394,11 +394,12 @@ std::expected<AudioFormat, AudioError> PipeWireAudioDeviceManager::default_forma
     return AudioFormat { .encoding = AudioEncoding::PCM_F32LE, .channels = 2, .sample_rate = 48000 };
 }
 
-bool PipeWireAudioDeviceManager::supports_format(AudioDeviceDirection direction,
-    const AudioDeviceId& device_id, const AudioFormat& format) const
+std::expected<bool, AudioError> PipeWireAudioDeviceManager::supports_format(
+    AudioDeviceDirection direction, const AudioDeviceId& device_id,
+    const AudioFormat& format) const
 {
     auto snapshots = query_devices(direction, true);
-    if (!snapshots) return false;
+    if (!snapshots) return std::unexpected(snapshots.error());
     const auto it = std::find_if(snapshots->begin(), snapshots->end(),
         [&](const DeviceSnapshot& entry) { return entry.device.id == device_id; });
     if (it == snapshots->end()) return false;

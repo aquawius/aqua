@@ -334,13 +334,13 @@ typedef struct {
 
 int aqua_client_get_state_snapshot(const aqua_client_t* client, aqua_state_snapshot_t* out) AQUA_C_API_NOEXCEPT;
 
-// 本地输出流（AAudio/WASAPI 回读；backend = 0 表示未运行）。
+// 本地输出流（AAudio/WASAPI/PipeWire 回读；backend = 0 表示未运行）。
 // 时间：endpoint_latency_ms / output_buffering_ms 为毫秒；帧数为采样帧。
 #define AQUA_STREAM_FIELD_COUNT 24
 
 typedef struct {
     uint32_t field_count; // = AQUA_STREAM_FIELD_COUNT
-    uint32_t backend; // 0=none 1=AAudio 2=WASAPI
+    uint32_t backend; // 0=none 1=AAudio 2=WASAPI 3=PipeWire
     uint32_t sample_rate; // 实际流采样率（AAudio 可能被系统 SRC）
     uint32_t channels;
     int32_t performance_mode; // 10=none 11=power_saving 12=low_latency

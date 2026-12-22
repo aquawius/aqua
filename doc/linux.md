@@ -34,6 +34,25 @@ PipeWire 会话管理器决定，建议使用 WirePlumber。指定设备时使�
   buffer 后上报 Quiescent 并按 20ms 节奏发出 `TimelineTick`，恢复时携带按墙钟折算的 `gap_frames`。
   流进入 ERROR / 非主动 UNCONNECTED，或收到 core error，都会走既有设备丢失事件路径。
 
+## 当前可用状态
+
+- **CLI / GUI 均可端到端使用**：服务端支持输入采集与输出 loopback 采集，客户端支持播放；Windows 同款 PCM/Opus
+  会话、流协商、播放窗口、掩盖、速率控制（含 S16/S24/S32/F32/U8 PCM 会话）与设备切换逻辑全部复用 core。
+- **格式与编码**：严格原生采集（默认取设备节点 `EnumFormat` 默认格式）、Opus 原生采集位深归一化与服务端 SRC、
+  播放侧由 PipeWire graph 做必要转换；显式 `--request-audio-*` 在设备不支持时返回 `FormatUnsupported`。
+- **设备生命周期**：pinned 采集设备消失严格进入 Fatal（server 退出）；pinned 播放设备消失由 PlaybackManager
+  候选链回退系统默认，设备以同名节点回归后按 sticky 意图自动切回；跟随系统默认的输出/loopback 设备变化会触发
+  重启跟随（候选格式不兼容时按既有策略回落 previous）。
+- **诊断**：`stream{backend=pipewire ...}` 会上报 graph quantum、`pw_time` 的端点延迟/时钟位置/排队帧、
+  回调耗时与 overrun、设备 ID；服务端 capture 上报 packet 形状、Quiescent 与设备位置/QPC 遥测。GUI 统计页
+  后端显示为 `PipeWire`。
+- **已知平台差异**：PipeWire 不提供 WASAPI 式 mix format 与端点缓冲容量，`mix_sample_rate_hz`/`mix_channels`/
+  `buffer_capacity_frames`/`buffer_size_frames` 及 `engine_period_min/max/default/fundamental` 保持 0，
+  `engine_resampling` 不置位；SPA 原始采集没有 WASAPI 的 SILENT/DATA_DISCONTINUITY 标志，
+  `silent_callbacks`/`discontinuity_events` 保持 0，无 buffer 的静默由 Quiescent + `TimelineTick` 表达。
+  `--endpoint-padding-periods` 仅 WASAPI 生效，PipeWire 忽略；`--device-buffer-frames 0` 请求约 5ms 粒度。
+  设备查询为每次轮询创建短连接，节点 ID（`node.name`）在设备重建后可能变化。
+
 ## 构建
 
 需要支持 C++23 的编译器、CMake 4.2+、Ninja、pkg-config、vcpkg 和系统 PipeWire 开发文件。

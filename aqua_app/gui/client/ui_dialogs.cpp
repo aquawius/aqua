@@ -551,11 +551,11 @@ namespace {
         ImGui::InputInt("##pb_frames", &s.playback_buffer_frames, 0, 0);
         s.playback_buffer_frames = std::clamp(s.playback_buffer_frames, 0, 8192);
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("回放设备 I/O 粒度（采样帧；0 表示 设备允许的最小周期，默认）。\n"
-                              "这是音频层缓冲，不是链路层的网络分包粒度。");
+            ImGui::SetTooltip("回放设备 I/O 粒度（采样帧；0 表示 后端默认低延迟，默认）。\n"
+                              "PipeWire 下约 5ms 并向上取整到 2 的幂；这是音频层缓冲，不是链路层的网络分包粒度。");
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("帧（0 表示 设备最小周期）");
+        ImGui::TextDisabled("帧（0 表示 默认低延迟）");
 
         ImGui::AlignTextToFramePadding();
         ImGui::TextUnformatted("端点水位");
@@ -566,11 +566,11 @@ namespace {
             s.endpoint_padding_periods = 1.5;
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("WASAPI 端点缓冲水位（引擎周期倍数，默认 1.5）。\n"
+            ImGui::SetTooltip("WASAPI 端点缓冲水位（引擎周期倍数，默认 1.5；非 WASAPI 后端忽略）。\n"
                               "<=0 表示 灌满端点（旧行为）；正值钳到 [1 周期, 端点缓冲]。");
         }
         ImGui::SameLine();
-        ImGui::TextDisabled("× 引擎周期（<=0 表示灌满）");
+        ImGui::TextDisabled("× 引擎周期（仅 WASAPI；<=0 灌满）");
 
         if (locked) {
             ImGui::EndDisabled();

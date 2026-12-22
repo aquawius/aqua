@@ -61,6 +61,14 @@ private:
     std::atomic<std::uint64_t> queue_errors_ { 0 };
     std::atomic<std::uint32_t> observed_frames_per_burst_ { 0 };
     std::atomic<std::uint32_t> observed_queued_frames_ { 0 };
+    std::atomic<std::uint32_t> observed_catchup_frames_ { 0 };
+    std::atomic<std::uint32_t> observed_catchup_frames_max_ { 0 };
+    std::atomic<std::uint64_t> callback_cost_ns_ { 0 };
+    std::atomic<std::uint64_t> callback_cost_max_ns_ { 0 };
+    std::atomic<std::uint64_t> callback_overruns_ { 0 };
+    std::atomic<std::uint64_t> observed_endpoint_latency_ns_ { 0 };
+    std::atomic<std::uint64_t> observed_clock_position_ticks_ { 0 };
+    std::atomic<std::uint64_t> observed_clock_frequency_hz_ { 0 };
     mutable std::mutex info_mutex_;
     AudioStreamInfo info_ {};
 };

@@ -23,6 +23,13 @@ namespace aqua::audio {
 //     回退值因此算错；fundamental 现由 engine_period_default_frames 承担）；
 //     buffer_capacity_frames = 端点缓冲帧数；
 //     device_id = 激活的 endpoint id（即所请求的设备，天然就是实际设备）。
+//   - PipeWire：frames_per_burst / engine_period_frames = 最近一次 process
+//     回调请求的帧数（graph quantum）；endpoint_latency_ns = pw_time.delay
+//     换算的 graph 到设备延迟；clock_position_ticks / clock_frequency_hz 来自
+//     pw_time.ticks/rate；output_buffering_frames / current_padding_frames 来自
+//     pw_time.queued；catchup/回调耗时/overrun 在 RT process 回调内采样。
+//     PipeWire 不暴露 WASAPI 式 mix format 或端点 buffer capacity；这些字段保持
+//     0/未上报，engine_resampling 恒 false。
 struct AudioStreamInfo {
     enum class Backend : std::uint32_t { None = 0,
         AAudio = 1,

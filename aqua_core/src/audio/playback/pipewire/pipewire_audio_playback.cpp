@@ -2,6 +2,7 @@
 
 #include "audio/devices/pipewire/pipewire_common.h"
 #include "aqua/logger/logger.h"
+#include "aqua/util/steady_time.h"
 #include <aqua/audio/devices/audio_device_manager.h>
 
 #include <pipewire/pipewire.h>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <cerrno>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <expected>
 #include <limits>
@@ -21,6 +23,23 @@
 #include <utility>
 
 namespace aqua::audio::pipewire {
+
+namespace {
+
+std::uint64_t pw_delay_to_ns(std::int64_t delay, spa_fraction rate) noexcept
+{
+    if (delay <= 0 || rate.num == 0 || rate.denom == 0) return 0;
+    const long double ns = static_cast<long double>(delay)
+        * static_cast<long double>(rate.num) * 1'000'000'000.0L
+        / static_cast<long double>(rate.denom);
+    if (!(ns > 0.0L)) return 0;
+    constexpr auto kMax = static_cast<long double>(
+        (std::numeric_limits<std::uint64_t>::max)());
+    if (ns >= kMax) return (std::numeric_limits<std::uint64_t>::max)();
+    return static_cast<std::uint64_t>(ns);
+}
+
+} // namespace
 
 PipeWireAudioPlayback::PipeWireAudioPlayback(AudioDeviceManager& device_manager) noexcept
     : device_manager_(device_manager)
@@ -65,6 +84,14 @@ std::expected<void, AudioError> PipeWireAudioPlayback::start(
         queue_errors_.store(0, std::memory_order_relaxed);
         observed_frames_per_burst_.store(0, std::memory_order_relaxed);
         observed_queued_frames_.store(0, std::memory_order_relaxed);
+        observed_catchup_frames_.store(0, std::memory_order_relaxed);
+        observed_catchup_frames_max_.store(0, std::memory_order_relaxed);
+        callback_cost_ns_.store(0, std::memory_order_relaxed);
+        callback_cost_max_ns_.store(0, std::memory_order_relaxed);
+        callback_overruns_.store(0, std::memory_order_relaxed);
+        observed_endpoint_latency_ns_.store(0, std::memory_order_relaxed);
+        observed_clock_position_ticks_.store(0, std::memory_order_relaxed);
+        observed_clock_frequency_hz_.store(0, std::memory_order_relaxed);
         startup_done_ = false;
         startup_failed_ = false;
 
@@ -226,8 +253,18 @@ AudioStreamInfo PipeWireAudioPlayback::stream_info() const noexcept
         info.engine_period_frames = burst;
     }
     info.output_buffering_frames = observed_queued_frames_.load(std::memory_order_relaxed);
+    info.current_padding_frames = info.output_buffering_frames;
     info.callback_count = callback_count_.load(std::memory_order_relaxed);
     info.xrun_count = queue_errors_.load(std::memory_order_relaxed);
+    info.empty_event_skips = 0;
+    info.catchup_frames = observed_catchup_frames_.load(std::memory_order_relaxed);
+    info.catchup_frames_max = observed_catchup_frames_max_.load(std::memory_order_relaxed);
+    info.callback_cost_ns = callback_cost_ns_.load(std::memory_order_relaxed);
+    info.callback_cost_max_ns = callback_cost_max_ns_.load(std::memory_order_relaxed);
+    info.callback_overruns = callback_overruns_.load(std::memory_order_relaxed);
+    info.endpoint_latency_ns = observed_endpoint_latency_ns_.load(std::memory_order_relaxed);
+    info.clock_position_ticks = observed_clock_position_ticks_.load(std::memory_order_relaxed);
+    info.clock_frequency_hz = observed_clock_frequency_hz_.load(std::memory_order_relaxed);
     return info;
 }
 
@@ -245,6 +282,14 @@ void PipeWireAudioPlayback::stop() noexcept
     queue_errors_.store(0, std::memory_order_relaxed);
     observed_frames_per_burst_.store(0, std::memory_order_relaxed);
     observed_queued_frames_.store(0, std::memory_order_relaxed);
+    observed_catchup_frames_.store(0, std::memory_order_relaxed);
+    observed_catchup_frames_max_.store(0, std::memory_order_relaxed);
+    callback_cost_ns_.store(0, std::memory_order_relaxed);
+    callback_cost_max_ns_.store(0, std::memory_order_relaxed);
+    callback_overruns_.store(0, std::memory_order_relaxed);
+    observed_endpoint_latency_ns_.store(0, std::memory_order_relaxed);
+    observed_clock_position_ticks_.store(0, std::memory_order_relaxed);
+    observed_clock_frequency_hz_.store(0, std::memory_order_relaxed);
     {
         std::lock_guard lock(info_mutex_);
         info_ = {};
@@ -347,17 +392,43 @@ void PipeWireAudioPlayback::on_process(void* data) noexcept
         ? capacity_frames
         : std::min<std::size_t>(capacity_frames, pw_buffer->requested);
     const auto requested_bytes = requested_frames * self.frame_bytes_;
-    self.observed_frames_per_burst_.store(
-        requested_frames <= (std::numeric_limits<std::uint32_t>::max)()
-            ? static_cast<std::uint32_t>(requested_frames) : 0u,
-        std::memory_order_relaxed);
+    const auto burst = requested_frames <= (std::numeric_limits<std::uint32_t>::max)()
+        ? static_cast<std::uint32_t>(requested_frames)
+        : 0u;
+    self.observed_frames_per_burst_.store(burst, std::memory_order_relaxed);
+    if (burst != 0) {
+        self.observed_catchup_frames_.store(burst, std::memory_order_relaxed);
+        auto current_max = self.observed_catchup_frames_max_.load(std::memory_order_relaxed);
+        while (burst > current_max
+            && !self.observed_catchup_frames_max_.compare_exchange_weak(current_max, burst,
+                std::memory_order_relaxed, std::memory_order_relaxed)) {
+        }
+    }
     auto* output = static_cast<std::byte*>(audio_data.data);
     const bool active = self.is_running() && !self.stopping_.load(std::memory_order_acquire);
     std::size_t produced = 0;
     if (active && self.callback_) {
         self.callback_count_.fetch_add(1, std::memory_order_relaxed);
+        const auto callback_started = util::steady_now_ns();
         produced = std::min<std::size_t>(requested_frames,
             self.callback_(std::span<std::byte>(output, requested_bytes)));
+        const auto callback_ended = util::steady_now_ns();
+        const auto callback_cost = callback_ended >= callback_started
+            ? callback_ended - callback_started : 0;
+        self.callback_cost_ns_.store(callback_cost, std::memory_order_relaxed);
+        auto current_max = self.callback_cost_max_ns_.load(std::memory_order_relaxed);
+        while (callback_cost > current_max
+            && !self.callback_cost_max_ns_.compare_exchange_weak(current_max, callback_cost,
+                std::memory_order_relaxed, std::memory_order_relaxed)) {
+        }
+        if (requested_frames != 0 && self.format_.sample_rate != 0) {
+            const auto period_ns = static_cast<std::uint64_t>(std::llround(
+                static_cast<double>(requested_frames) * 1'000'000'000.0
+                / static_cast<double>(self.format_.sample_rate)));
+            if (period_ns != 0 && callback_cost > period_ns) {
+                self.callback_overruns_.fetch_add(1, std::memory_order_relaxed);
+            }
+        }
     }
     const auto produced_bytes = produced * self.frame_bytes_;
     std::memset(output + produced_bytes, static_cast<int>(self.format_.silence_byte()),
@@ -371,10 +442,24 @@ void PipeWireAudioPlayback::on_process(void* data) noexcept
         self.queue_errors_.fetch_add(1, std::memory_order_relaxed);
     }
     pw_time stream_time {};
-    if (pw_stream_get_time_n(self.stream_, &stream_time, sizeof(stream_time)) >= 0
-        && stream_time.queued <= (std::numeric_limits<std::uint32_t>::max)()) {
-        self.observed_queued_frames_.store(
-            static_cast<std::uint32_t>(stream_time.queued), std::memory_order_relaxed);
+    if (pw_stream_get_time_n(self.stream_, &stream_time, sizeof(stream_time)) >= 0) {
+        if (stream_time.queued <= (std::numeric_limits<std::uint32_t>::max)()) {
+            self.observed_queued_frames_.store(
+                static_cast<std::uint32_t>(stream_time.queued), std::memory_order_relaxed);
+        }
+        if (stream_time.ticks != 0) {
+            self.observed_clock_position_ticks_.store(
+                stream_time.ticks, std::memory_order_relaxed);
+        }
+        if (stream_time.rate.num != 0 && stream_time.rate.denom != 0) {
+            self.observed_clock_frequency_hz_.store(
+                stream_time.rate.denom / stream_time.rate.num, std::memory_order_relaxed);
+            const auto latency_ns = pw_delay_to_ns(stream_time.delay, stream_time.rate);
+            if (latency_ns != 0) {
+                self.observed_endpoint_latency_ns_.store(
+                    latency_ns, std::memory_order_relaxed);
+            }
+        }
     }
 }
 

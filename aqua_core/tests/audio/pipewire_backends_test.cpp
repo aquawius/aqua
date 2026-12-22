@@ -141,6 +141,11 @@ TEST(PipeWireBackendTest, CaptureStartStopCyclesStopCallbacks)
         ASSERT_TRUE(started.has_value()) << (started ? "ok" : audio_error_name(started.error()));
         EXPECT_EQ(capture.info().format, *default_format);
         ASSERT_TRUE(wait_until([&callbacks] { return callbacks.load(std::memory_order_relaxed) > 0; }, 2s));
+        ASSERT_TRUE(wait_until([&capture] { return capture.stats().has_position_sample; }, 2s));
+        const auto stats = capture.stats();
+        EXPECT_GT(stats.callbacks, 0u);
+        EXPECT_GT(stats.captured_frames, 0u);
+        EXPECT_TRUE(stats.has_position_sample);
         capture.stop();
         const auto after_stop = callbacks.load(std::memory_order_acquire);
         std::this_thread::sleep_for(50ms);
@@ -192,6 +197,9 @@ TEST(PipeWireBackendTest, PlaybackStartStopCyclesStopCallbacks)
         EXPECT_EQ(info.sample_rate, config.format.sample_rate);
         EXPECT_EQ(info.channels, config.format.channels);
         ASSERT_TRUE(wait_until([&callbacks] { return callbacks.load(std::memory_order_relaxed) > 0; }, 2s));
+        const auto after_callbacks = playback.stream_info();
+        EXPECT_GT(after_callbacks.callback_count, 0u);
+        EXPECT_EQ(after_callbacks.current_padding_frames, after_callbacks.output_buffering_frames);
         playback.stop();
         const auto after_stop = callbacks.load(std::memory_order_acquire);
         std::this_thread::sleep_for(50ms);

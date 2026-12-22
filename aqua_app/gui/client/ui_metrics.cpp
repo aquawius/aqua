@@ -527,6 +527,8 @@ void draw_stats_tab(const UiState& s)
             return "AAudio";
         case AudioStreamInfo::Backend::Wasapi:
             return "WASAPI";
+        case AudioStreamInfo::Backend::PipeWire:
+            return "PipeWire";
         case AudioStreamInfo::Backend::None:
         default:
             return "未运行";
