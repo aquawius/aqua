@@ -28,7 +28,7 @@ std::unique_ptr<AudioPlayback> create_playback(AudioDeviceManager& device_manage
 #else
     static_cast<void>(device_manager);
     log_debug("event=playback.backend_unavailable");
-    // Linux / macOS 后端尚未实现。
+    // 其他平台后端尚未实现。
     return nullptr;
 #endif
 }

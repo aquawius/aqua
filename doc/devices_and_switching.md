@@ -57,6 +57,16 @@ Fatal，播放侧要求降级到系统默认。这个差异由 `RouteLossAction`
   把当前输出设备快照推给 `ClientRuntime::notify_devices_changed`。
 - AAudio 的 `setDeviceId` 只对外接 USB/蓝牙等设备可靠；内建设备的路由可能仍由平台策略决定（见 §9）。
 
+### 2.4 Linux（PipeWire）
+
+- 设备来自 `Audio/Sink`、`Audio/Source` 节点；`id` 是 `node.name`，`name` 是 `node.description`。默认设备读取
+  WirePlumber `default` metadata 的 `default.audio.sink` / `default.audio.source`；metadata 完全不可用时才按
+  `priority.session` 兜底，metadata 指定了不存在的默认节点时返回“无默认”，不伪造默认设备。
+- `default_format` 返回 PipeWire 图格式 F32/2ch/48 kHz 作为会话默认；图内允许 PipeWire 转换格式/采样率。
+- 后端只做单条流：钉住的采集设备通过 `target.object + node.dont-fallback + node.dont-reconnect` 绑定，丢失即
+  后端失败（采集侧由候选链收敛到 Fatal）；钉住的播放设备同样不隐式换端，回退默认由 PlaybackManager 的候选链
+  完成。设备 ID/运行说明见 [linux.md](linux.md)。
+
 ## 3. 两根路由轴
 
 ### 3.1 `AudioRoute`（请求）

@@ -1,5 +1,6 @@
 #include "audio/playback/pipewire/pipewire_audio_playback.h"
 
+#include "audio/devices/pipewire/pipewire_common.h"
 #include "aqua/logger/logger.h"
 #include <aqua/audio/devices/audio_device_manager.h>
 
@@ -13,28 +14,13 @@
 #include <chrono>
 #include <cstring>
 #include <expected>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <utility>
 
 namespace aqua::audio::pipewire {
-namespace {
-
-std::optional<spa_audio_format> spa_format(AudioEncoding encoding)
-{
-    switch (encoding) {
-    case AudioEncoding::PCM_U8: return SPA_AUDIO_FORMAT_U8;
-    case AudioEncoding::PCM_S16LE: return SPA_AUDIO_FORMAT_S16_LE;
-    case AudioEncoding::PCM_S32LE: return SPA_AUDIO_FORMAT_S32_LE;
-    case AudioEncoding::PCM_F32LE: return SPA_AUDIO_FORMAT_F32_LE;
-    case AudioEncoding::PCM_S24LE:
-    case AudioEncoding::INVALID:
-        return std::nullopt;
-    }
-    return std::nullopt;
-}
-
-} // namespace
 
 PipeWireAudioPlayback::PipeWireAudioPlayback(AudioDeviceManager& device_manager) noexcept
     : device_manager_(device_manager)
@@ -57,37 +43,39 @@ std::expected<void, AudioError> PipeWireAudioPlayback::start(
     if (!callback || !config.format.is_valid()) {
         return std::unexpected(AudioError::InvalidArgument);
     }
-    if (!spa_format(config.format.encoding).has_value()) {
+    if (!to_spa_format(config.format.encoding).has_value()) {
         return std::unexpected(AudioError::FormatUnsupported);
     }
 
     try {
-        static std::once_flag init_once;
-        std::call_once(init_once, [] { pw_init(nullptr, nullptr); });
-        if (config.route.is_pinned()) {
-            const auto resolved = device_manager_.resolve(
-                AudioDeviceDirection::OUTPUT, config.route.endpoint_request());
-            if (!resolved) {
-                return std::unexpected(resolved.error());
-            }
-        }
+        ensure_pipewire_initialized();
+        const auto resolved = device_manager_.resolve(
+            AudioDeviceDirection::OUTPUT, config.route.endpoint_request());
+        if (!resolved) return std::unexpected(resolved.error());
 
+        const auto latency_frames = resolve_latency_frames(config.format, config.frames_per_buffer);
+        const auto latency = latency_fraction(latency_frames, config.format.sample_rate);
         callback_ = std::move(callback);
         event_callback_ = std::move(event_callback);
         format_ = config.format;
         frame_bytes_ = format_.frame_bytes();
         stopping_ = false;
+        error_dispatch_pending_.store(false, std::memory_order_release);
+        callback_count_.store(0, std::memory_order_relaxed);
+        queue_errors_.store(0, std::memory_order_relaxed);
+        observed_frames_per_burst_.store(0, std::memory_order_relaxed);
+        observed_queued_frames_.store(0, std::memory_order_relaxed);
         startup_done_ = false;
         startup_failed_ = false;
 
         loop_ = pw_thread_loop_new("aqua-playback", nullptr);
         if (loop_ == nullptr) {
-            teardown();
+            stop();
             return std::unexpected(AudioError::BackendFailed);
         }
         context_ = pw_context_new(pw_thread_loop_get_loop(loop_), nullptr, 0);
         if (context_ == nullptr) {
-            teardown();
+            stop();
             return std::unexpected(AudioError::BackendFailed);
         }
         core_ = pw_context_connect(context_, nullptr, 0);
@@ -95,38 +83,45 @@ std::expected<void, AudioError> PipeWireAudioPlayback::start(
             const auto error = (errno == EACCES || errno == EPERM)
                 ? AudioError::PermissionDenied
                 : AudioError::BackendFailed;
-            teardown();
+            stop();
             return std::unexpected(error);
         }
         if (pw_thread_loop_start(loop_) < 0) {
-            teardown();
+            stop();
             return std::unexpected(AudioError::BackendFailed);
         }
         loop_started_ = true;
 
         pw_thread_loop_lock(loop_);
-        pw_properties* properties = nullptr;
+        static const pw_core_events core_events = [] {
+            pw_core_events events {};
+            events.version = PW_VERSION_CORE_EVENTS;
+            events.error = on_core_error;
+            return events;
+        }();
+        pw_core_add_listener(core_, &core_listener_, &core_events, this);
+        core_listener_added_ = true;
+        pw_properties* properties = pw_properties_new(
+            PW_KEY_MEDIA_TYPE, "Audio",
+            PW_KEY_MEDIA_CATEGORY, "Playback",
+            PW_KEY_MEDIA_ROLE, "Music",
+            nullptr);
+        if (properties == nullptr) {
+            pw_thread_loop_unlock(loop_);
+            stop();
+            return std::unexpected(AudioError::BackendFailed);
+        }
+        pw_properties_set(properties, PW_KEY_NODE_LATENCY, latency.c_str());
         if (config.route.is_pinned()) {
             const auto requested = config.route.endpoint_request();
-            properties = pw_properties_new(
-                PW_KEY_MEDIA_TYPE, "Audio",
-                PW_KEY_MEDIA_CATEGORY, "Playback",
-                PW_KEY_MEDIA_ROLE, "Music",
-                PW_KEY_TARGET_OBJECT, requested->value().c_str(),
-                nullptr);
-        } else {
-            properties = pw_properties_new(
-                PW_KEY_MEDIA_TYPE, "Audio",
-                PW_KEY_MEDIA_CATEGORY, "Playback",
-                PW_KEY_MEDIA_ROLE, "Music",
-                nullptr);
+            pw_properties_set(properties, PW_KEY_TARGET_OBJECT, requested->value().c_str());
+            pw_properties_set(properties, "node.dont-fallback", "true");
+            pw_properties_set(properties, PW_KEY_NODE_DONT_RECONNECT, "true");
         }
-        if (properties != nullptr) {
-            stream_ = pw_stream_new(core_, "Aqua playback", properties);
-        }
+        stream_ = pw_stream_new(core_, "Aqua playback", properties);
         if (stream_ == nullptr) {
             pw_thread_loop_unlock(loop_);
-            teardown();
+            stop();
             return std::unexpected(AudioError::BackendFailed);
         }
 
@@ -150,11 +145,14 @@ std::expected<void, AudioError> PipeWireAudioPlayback::start(
         std::uint8_t pod_storage[1024] {};
         spa_pod_builder builder = SPA_POD_BUILDER_INIT(pod_storage, sizeof(pod_storage));
         spa_audio_info_raw info {};
-        info.format = *spa_format(config.format.encoding);
+        info.format = *to_spa_format(config.format.encoding);
         info.rate = config.format.sample_rate;
         info.channels = config.format.channels;
-        if (info.channels > 0) info.position[0] = SPA_AUDIO_CHANNEL_FL;
-        if (info.channels > 1) info.position[1] = SPA_AUDIO_CHANNEL_FR;
+        if (info.channels == 1) info.position[0] = SPA_AUDIO_CHANNEL_MONO;
+        else if (info.channels == 2) {
+            info.position[0] = SPA_AUDIO_CHANNEL_FL;
+            info.position[1] = SPA_AUDIO_CHANNEL_FR;
+        } else info.flags = SPA_AUDIO_FLAG_UNPOSITIONED;
         const spa_pod* params[] = {
             spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat, &info),
         };
@@ -164,7 +162,7 @@ std::expected<void, AudioError> PipeWireAudioPlayback::start(
                        | PW_STREAM_FLAG_MAP_BUFFERS | PW_STREAM_FLAG_RT_PROCESS),
                    params, 1) < 0) {
             pw_thread_loop_unlock(loop_);
-            teardown();
+            stop();
             return std::unexpected(AudioError::BackendFailed);
         }
 
@@ -177,7 +175,7 @@ std::expected<void, AudioError> PipeWireAudioPlayback::start(
         const bool started = startup_done_ && !startup_failed_;
         if (!started) {
             pw_thread_loop_unlock(loop_);
-            teardown();
+            stop();
             return std::unexpected(wait_result == -ETIMEDOUT
                     ? AudioError::DeviceUnavailable
                     : AudioError::BackendFailed);
@@ -192,17 +190,20 @@ std::expected<void, AudioError> PipeWireAudioPlayback::start(
             info_.backend = AudioStreamInfo::Backend::PipeWire;
             info_.sample_rate = format_.sample_rate;
             info_.channels = format_.channels;
-            info_.engine_resampling = true;
-            info_.mix_sample_rate = 48000;
-            info_.mix_channels = 2;
+            info_.performance_mode = AudioStreamInfo::kPerformanceNone;
+            info_.frames_per_burst = latency_frames;
+            info_.engine_period_frames = latency_frames;
+            // Snapshot the selected endpoint so the manager can follow changes
+            // to the system default. PipeWire does not expose the mix format here.
+            info_.device_id = resolved->id;
         }
         pw_thread_loop_unlock(loop_);
-        log_debug_fmt("event=playback.started backend=pipewire generation={} rate={} channels={} encoding={}",
+        log_debug_fmt("event=playback.started backend=pipewire generation={} rate={} channels={} encoding={} latency_frames={}",
             generation, format_.sample_rate, format_.channels,
-            static_cast<unsigned>(format_.encoding));
+            static_cast<unsigned>(format_.encoding), latency_frames);
         return {};
     } catch (...) {
-        teardown();
+        stop();
         return std::unexpected(AudioError::BackendFailed);
     }
 }
@@ -219,8 +220,22 @@ StreamGeneration PipeWireAudioPlayback::generation() const noexcept
 
 AudioStreamInfo PipeWireAudioPlayback::stream_info() const noexcept
 {
-    std::lock_guard lock(info_mutex_);
-    return info_;
+    AudioStreamInfo info {};
+    try {
+        std::lock_guard lock(info_mutex_);
+        info = info_;
+    } catch (...) {
+        return { };
+    }
+    const auto burst = observed_frames_per_burst_.load(std::memory_order_relaxed);
+    if (burst != 0) {
+        info.frames_per_burst = burst;
+        info.engine_period_frames = burst;
+    }
+    info.output_buffering_frames = observed_queued_frames_.load(std::memory_order_relaxed);
+    info.callback_count = callback_count_.load(std::memory_order_relaxed);
+    info.xrun_count = queue_errors_.load(std::memory_order_relaxed);
+    return info;
 }
 
 void PipeWireAudioPlayback::stop() noexcept
@@ -233,6 +248,10 @@ void PipeWireAudioPlayback::stop() noexcept
     event_callback_ = {};
     frame_bytes_ = 0;
     format_ = {};
+    callback_count_.store(0, std::memory_order_relaxed);
+    queue_errors_.store(0, std::memory_order_relaxed);
+    observed_frames_per_burst_.store(0, std::memory_order_relaxed);
+    observed_queued_frames_.store(0, std::memory_order_relaxed);
     {
         std::lock_guard lock(info_mutex_);
         info_ = {};
@@ -255,6 +274,10 @@ void PipeWireAudioPlayback::teardown() noexcept
         pw_stream_destroy(stream_);
         stream_ = nullptr;
     }
+    if (core_listener_added_) {
+        spa_hook_remove(&core_listener_);
+        core_listener_added_ = false;
+    }
     if (core_ != nullptr) {
         pw_core_disconnect(core_);
         core_ = nullptr;
@@ -269,26 +292,44 @@ void PipeWireAudioPlayback::teardown() noexcept
     }
 }
 
-void PipeWireAudioPlayback::on_state_changed(void* data, pw_stream_state,
+void PipeWireAudioPlayback::on_state_changed(void* data, pw_stream_state old_state,
     pw_stream_state state, const char*)
 {
     auto& self = *static_cast<PipeWireAudioPlayback*>(data);
     if (state == PW_STREAM_STATE_STREAMING) {
         self.startup_done_ = true;
-    } else if (state == PW_STREAM_STATE_ERROR) {
+    } else if (state == PW_STREAM_STATE_ERROR
+        || (state == PW_STREAM_STATE_UNCONNECTED && old_state != PW_STREAM_STATE_UNCONNECTED
+            && !self.stopping_.load(std::memory_order_acquire))) {
         self.startup_done_ = true;
         self.startup_failed_ = true;
-        self.running_.store(false, std::memory_order_release);
-        if (!self.stopping_ && self.generation() != kNoStreamGeneration && self.event_callback_) {
-            self.event_callback_(AudioStreamEvent {
-                .error = AudioError::DeviceDisconnected,
-                .generation = self.generation(),
-            });
-        }
+        self.fail_stream();
     }
     if (self.loop_ != nullptr) {
         pw_thread_loop_signal(self.loop_, false);
     }
+}
+
+void PipeWireAudioPlayback::on_core_error(void* data, uint32_t, int, int, const char*)
+{
+    auto& self = *static_cast<PipeWireAudioPlayback*>(data);
+    self.startup_done_ = true;
+    self.startup_failed_ = true;
+    self.fail_stream();
+    if (self.loop_ != nullptr) pw_thread_loop_signal(self.loop_, false);
+}
+
+void PipeWireAudioPlayback::fail_stream() noexcept
+{
+    const auto current = generation();
+    const bool notify = running_.load(std::memory_order_acquire)
+        && !stopping_.load(std::memory_order_acquire) && current != kNoStreamGeneration;
+    if (notify) error_dispatch_pending_.store(true, std::memory_order_release);
+    running_.store(false, std::memory_order_release);
+    if (notify && event_callback_) {
+        event_callback_(AudioStreamEvent { .error = AudioError::DeviceDisconnected, .generation = current });
+    }
+    if (notify) error_dispatch_pending_.store(false, std::memory_order_release);
 }
 
 void PipeWireAudioPlayback::on_process(void* data) noexcept
@@ -296,8 +337,9 @@ void PipeWireAudioPlayback::on_process(void* data) noexcept
     auto& self = *static_cast<PipeWireAudioPlayback*>(data);
     if (self.stream_ == nullptr) return;
     pw_buffer* pw_buffer = pw_stream_dequeue_buffer(self.stream_);
-    if (pw_buffer == nullptr || pw_buffer->buffer == nullptr
-        || pw_buffer->buffer->n_datas == 0) {
+    if (pw_buffer == nullptr) return;
+    if (pw_buffer->buffer == nullptr || pw_buffer->buffer->n_datas == 0) {
+        (void)pw_stream_queue_buffer(self.stream_, pw_buffer);
         return;
     }
     spa_data& audio_data = pw_buffer->buffer->datas[0];
@@ -312,16 +354,34 @@ void PipeWireAudioPlayback::on_process(void* data) noexcept
         ? capacity_frames
         : std::min<std::size_t>(capacity_frames, pw_buffer->requested);
     const auto requested_bytes = requested_frames * self.frame_bytes_;
+    self.observed_frames_per_burst_.store(
+        requested_frames <= (std::numeric_limits<std::uint32_t>::max)()
+            ? static_cast<std::uint32_t>(requested_frames) : 0u,
+        std::memory_order_relaxed);
     auto* output = static_cast<std::byte*>(audio_data.data);
-    std::memset(output, 0, requested_bytes);
-    if (self.callback_) {
-        (void)self.callback_(std::span<std::byte>(output, requested_bytes));
+    const bool active = self.is_running() && !self.stopping_.load(std::memory_order_acquire);
+    std::size_t produced = 0;
+    if (active && self.callback_) {
+        self.callback_count_.fetch_add(1, std::memory_order_relaxed);
+        produced = std::min<std::size_t>(requested_frames,
+            self.callback_(std::span<std::byte>(output, requested_bytes)));
     }
+    const auto produced_bytes = produced * self.frame_bytes_;
+    std::memset(output + produced_bytes, static_cast<int>(self.format_.silence_byte()),
+        requested_bytes - produced_bytes);
     audio_data.chunk->offset = 0;
     audio_data.chunk->stride = static_cast<std::int32_t>(self.frame_bytes_);
     audio_data.chunk->size = static_cast<std::uint32_t>(requested_bytes);
     pw_buffer->size = requested_frames;
-    (void)pw_stream_queue_buffer(self.stream_, pw_buffer);
+    if (pw_stream_queue_buffer(self.stream_, pw_buffer) < 0) {
+        self.queue_errors_.fetch_add(1, std::memory_order_relaxed);
+    }
+    pw_time stream_time {};
+    if (pw_stream_get_time_n(self.stream_, &stream_time, sizeof(stream_time)) >= 0
+        && stream_time.queued <= (std::numeric_limits<std::uint32_t>::max)()) {
+        self.observed_queued_frames_.store(
+            static_cast<std::uint32_t>(stream_time.queued), std::memory_order_relaxed);
+    }
 }
 
 } // namespace aqua::audio::pipewire

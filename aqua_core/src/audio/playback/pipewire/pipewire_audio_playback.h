@@ -4,9 +4,9 @@
 #include "aqua/audio/playback/audio_playback.h"
 
 #include <atomic>
-#include <spa/utils/hook.h>
-#include <pipewire/stream.h>
 #include <mutex>
+#include <pipewire/stream.h>
+#include <spa/utils/hook.h>
 
 struct pw_context;
 struct pw_core;
@@ -24,6 +24,7 @@ public:
         AudioPlaybackCallback callback,
         AudioPlaybackEventCallback event_callback = {}) noexcept override;
     [[nodiscard]] bool is_running() const noexcept override;
+    [[nodiscard]] bool has_pending_error() const noexcept override { return error_dispatch_pending_.load(std::memory_order_acquire); }
     [[nodiscard]] StreamGeneration generation() const noexcept override;
     [[nodiscard]] AudioStreamInfo stream_info() const noexcept override;
     void stop() noexcept override;
@@ -32,6 +33,8 @@ private:
     static void on_state_changed(void* data, pw_stream_state old_state,
         pw_stream_state state, const char* error);
     static void on_process(void* data) noexcept;
+    static void on_core_error(void* data, uint32_t id, int seq, int res, const char* message);
+    void fail_stream() noexcept;
     void teardown() noexcept;
 
     AudioDeviceManager& device_manager_;
@@ -40,6 +43,8 @@ private:
     pw_core* core_ = nullptr;
     pw_stream* stream_ = nullptr;
     spa_hook listener_ {};
+    spa_hook core_listener_ {};
+    bool core_listener_added_ = false;
     AudioPlaybackCallback callback_;
     AudioPlaybackEventCallback event_callback_;
     AudioFormat format_ {};
@@ -51,6 +56,11 @@ private:
     bool startup_done_ = false;
     bool startup_failed_ = false;
     std::atomic<bool> stopping_ { false };
+    std::atomic<bool> error_dispatch_pending_ { false };
+    std::atomic<std::uint64_t> callback_count_ { 0 };
+    std::atomic<std::uint64_t> queue_errors_ { 0 };
+    std::atomic<std::uint32_t> observed_frames_per_burst_ { 0 };
+    std::atomic<std::uint32_t> observed_queued_frames_ { 0 };
     mutable std::mutex info_mutex_;
     AudioStreamInfo info_ {};
 };

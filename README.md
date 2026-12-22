@@ -53,11 +53,11 @@ is passed through without implicit transcoding, and Opus can be negotiated per s
 |----------|-------------------------|----------|-------------------------------------------------------------------|
 | Windows  | WASAPI input / loopback | WASAPI   | CLI server/client and desktop GUI; usable                         |
 | Android  | —                       | AAudio   | Receiver app (arm64-v8a, Android 9+); **capture not implemented** |
-| Linux    | —                       | —        | Build skeleton only; no audio backend                             |
+| Linux    | PipeWire input / loopback | PipeWire | CLI server/client and desktop GUI; x64 presets                    |
 | macOS    | —                       | —        | Build skeleton only; no audio backend                             |
 
-Android is playback-only: it cannot act as a Server and cannot capture audio. The Linux/macOS presets configure and
-build, but audio devices cannot be opened there. For the honest product status, accepted residuals and open work,
+Android is playback-only: it cannot act as a Server and cannot capture audio. Linux requires a running PipeWire
+session. macOS has no audio backend yet. See [Linux setup](doc/linux.md). For product status and open work,
 see [doc/status.md](doc/status.md).
 
 ## Quick start
@@ -138,7 +138,7 @@ Build outputs are under `cmake_build/`:
 connection, playback-device selection, stream requests (codec / packet duration / Opus bitrate), nine millisecond
 playout parameters, device/endpoint tuning, diagnostics and a live log. The server provides service parameters (ports /
 binds / capture device / default codec / millisecond packet durations / session), the session list and full
-diagnostics. They build on Linux/macOS, but without an audio backend they cannot start a session.
+diagnostics. Linux uses PipeWire. macOS builds the GUI but cannot start an audio session yet.
 
 ### Android app
 
@@ -188,10 +188,12 @@ to drive the impairment proxy.
 
 ### CI and releases
 
-Both CI jobs are manual (`workflow_dispatch`; pick `windows`, `android` or `all`). The Windows job builds Debug and
+CI is manual (`workflow_dispatch`; pick `windows`, `linux`, `android` or `all`). The Linux job builds Debug and
+Release on Ubuntu 24.04 and uploads product binaries. The Windows job builds Debug and
 Release and runs the full `ctest` suite; the Android job builds both native flavours and the two APKs (debug-signed,
 because the checkout carries no keystore). Tags trigger the Release workflow, which
-publishes the Windows zip and the Android APK together with SHA-256 checksums. Android release signing requires
+publishes the Windows zip, Linux x64 tarball and Android APK with SHA-256 checksums. The Linux package is built on
+Ubuntu 24.04. Android release signing requires
 repository secrets; a debug-signed fallback is never published.
 
 ## Documentation

@@ -27,7 +27,7 @@
 - Server 只有一路采集源；所有客户端共享同一条采集时间线与同一个块环。每个客户端按自己协商出的流（codec、打包时长）获得独立的编码器与
   SSRC；会话采样率为 48 kHz 时 PCM/Opus 流可以并存（Opus 流要求 48 kHz）。
 - 音频只走 UDP；TCP 控制面只承载信令（Connect/Disconnect/Keepalive），不承载音频。
-- 支持 Windows（WASAPI 采集/播放）与 Android（AAudio 播放，采集未实现）。 CLI、GUI、C API/JNI 都是同一 core 的前端。
+- 支持 Windows（WASAPI 采集/播放）、Linux（PipeWire 采集/播放）与 Android（AAudio 播放，采集未实现）。 CLI、GUI、C API/JNI 都是同一 core 的前端。
 
 非目标（当前不做，也不作为“以后再说”的待办）：自适应码率、FEC/ARQ、core 内重连/ 重新会话/会话内格式热切换、公网认证/加密/NAT
 穿透、多服务端发现、core 内 GUI。
@@ -41,7 +41,7 @@
 | 控制面       | `ControlServer` / `ControlClient`、`StreamTable`、`SessionManager`                           | 握手/协商、会话与流、keepalive、存活与收割       | 独立于音频域                     |
 | 数据面       | `UdpServer` / `UdpClient`、`UdpTransport`、`NetworkFrame`、`FrameAssembler`                  | 收发包、分片/重组、会话 endpoint 扇出、heartbeat | 只认 wire 字节，不认 audio 对象  |
 | 音频域       | capture/playback 管理器与后端、时间线、块环、切分器、编解码、PacketStore、PlayoutController  | 采样处理、媒体时钟、窗口/水位、掩盖、设备        | 不直接做 socket IO               |
-| 平台后端     | WASAPI、AAudio、设备枚举/轮询                                                                | 设备流生命周期、回调线程                         | 由管理器注入，不反向依赖 runtime |
+| 平台后端     | WASAPI、PipeWire、AAudio、设备枚举/轮询                                                        | 设备流生命周期、回调线程                         | 由管理器注入，不反向依赖 runtime |
 
 **边界规则**：audio 域对象不跨越数据面边界（发送前在 dispatcher 内编码成 wire 帧）； net 层不构造 audio 域对象（接收侧把编码后的
 payload 交给上层解码）。
@@ -86,7 +86,7 @@ desired 当 cur。
 ## 4. 服务器数据路径
 
 ```text
-WASAPI Capture RT（MMCSS）                       ← CaptureManager 持有，故障时重建端点
+WASAPI/PipeWire Capture RT                       ← CaptureManager 持有，故障时重建端点
   → on_capture_block
       → [仅 Opus 且设备采样率 ≠ 48k] 流式 SRC（采集线程内，预分配 scratch）
       → CaptureTimeline::push
@@ -146,7 +146,7 @@ UDP datagram（transport strand）
                   └─ 高水位 / 越窗 / 卡死（迟到占比 + 填充增长） / hold 超时 → DropToTarget（只改播放头与 floor）
               → 速率执行器（u64 ±300ppm，PI + 漂移前馈；u16 ±1% 纯 P；均 slew 限幅）
               → PlaybackFormatStage（会话 → 端点几何；PCM 直通或 mono→stereo）
-      → WASAPI / AAudio 设备缓冲
+      → WASAPI / PipeWire / AAudio 设备缓冲
 ```
 
 关键点：
@@ -225,8 +225,8 @@ UDP datagram（transport strand）
 | 执行域                   | 归属                                         | 职责                                                                        | 停止方式                           |
 |--------------------------|----------------------------------------------|-----------------------------------------------------------------------------|------------------------------------|
 | io_context 主线程        | CLI main                                     | UDP 收包（每族一条 transport strand）、发送泵、heartbeat ACK、reaper strand | `ioc.stop()`；graceful stop 后退出 |
-| Capture RT               | WASAPI 后端                                  | 采集回调 → 时间线/块环；只做有界工作                                        | `stop()` 同步 join 音频线程        |
-| Capture event            | WASAPI 后端                                  | 运行期错误投递（只置标志/唤醒）                                             | join                               |
+| Capture RT               | WASAPI/PipeWire 后端                         | 采集回调 → 时间线/块环；只做有界工作                                        | `stop()` 同步 join 音频线程        |
+| Capture event            | WASAPI/PipeWire 后端                         | 运行期错误投递（只置标志/唤醒）                                             | join                               |
 | Dispatcher encode worker | `AudioNetworkDispatcher` jthread             | 数据驱动：切帧 + 编码 + 入队                                                | `stop_callback` → wake + notify    |
 | Dispatcher send worker   | `AudioNetworkDispatcher` jthread             | pacing：出队 + 分片 + 扇出                                                  | `stop_callback` → 打断 pacing 等待 |
 | Control worker           | `ControlServer` + jthread                    | TCP 连接/协商/keepalive/会话                                                | `stop_callback` → `shutdown()`     |
@@ -240,7 +240,7 @@ UDP datagram（transport strand）
 |-------------------|----------------------------------------------|-----------------------------------------------------------------------------|---------------------------------|
 | io_context 主线程 | CLI main                                     | UDP 收包 strand（重组/arrival/marker/push）、heartbeat 定时器、推送门 drain | `ioc.stop()`                    |
 | Control poll      | CLI 专用 jthread（500ms）                    | 错误恢复、resync 编排、默认设备跟随、终态裁决                               | `wait_control_wake` 分片 + stop |
-| Playback RT       | WASAPI/AAudio 后端                           | `pull_playback`：取帧/解码/掩盖/速率/格式映射                               | `playback.stop()` join          |
+| Playback RT       | WASAPI/PipeWire/AAudio 后端                           | `pull_playback`：取帧/解码/掩盖/速率/格式映射                               | `playback.stop()` join          |
 | Backend event     | 后端                                         | 运行期错误投递（只置标志 + 唤醒）                                           | join                            |
 | Control keepalive | `ControlClient` jthread                      | 1s Keepalive + 失败判定                                                     | `stop_keepalive()` join（锁外） |
 | Diagnostics       | CLI 专用 jthread（1s）                       | 聚合快照 + 紧凑行                                                           | 分片 sleep                      |
@@ -431,7 +431,7 @@ epoch”，不会读到新错误配旧 epoch；同值重复不推进纪元。服
 代码），成功启动清空。
 
 后端用 `has_pending_error()` 覆盖“错误已锁存 → event callback 返回”的投递窗口；监督线程在该窗口内不得把已停止消费的流当成
-silent death 重启。WASAPI 与 AAudio 都实现该 fence；未提供 fence 的后端由 runtime 的一拍错误投递握手兜底。旧 generation
+silent death 重启。WASAPI、PipeWire 与 AAudio 都实现该 fence；未提供 fence 的后端由 runtime 的一拍错误投递握手兜底。旧 generation
 的迟到事件仍由 PlaybackManager/CaptureManager 的 provenance 检查丢弃。
 
 ### 10.5 终态裁决

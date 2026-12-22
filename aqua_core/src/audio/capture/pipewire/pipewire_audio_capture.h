@@ -4,13 +4,16 @@
 #include "aqua/audio/capture/audio_capture.h"
 
 #include <atomic>
+#include <mutex>
 #include <pipewire/stream.h>
 #include <spa/utils/hook.h>
 
 struct pw_context;
 struct pw_core;
+struct pw_loop;
 struct pw_stream;
 struct pw_thread_loop;
+struct spa_source;
 
 namespace aqua::audio::pipewire {
 
@@ -25,6 +28,8 @@ public:
         AudioCaptureStateCallback state_callback = {}) noexcept override;
     [[nodiscard]] AudioCaptureInfo info() const noexcept override;
     [[nodiscard]] bool is_running() const noexcept override;
+    [[nodiscard]] bool has_pending_error() const noexcept override { return error_dispatch_pending_.load(std::memory_order_acquire); }
+    [[nodiscard]] AudioCaptureStats stats() const noexcept override;
     [[nodiscard]] StreamGeneration generation() const noexcept override;
     void stop() noexcept override;
 
@@ -32,6 +37,11 @@ private:
     static void on_state_changed(void* data, pw_stream_state old_state,
         pw_stream_state state, const char* error);
     static void on_process(void* data) noexcept;
+    static void on_core_error(void* data, uint32_t id, int seq, int res, const char* message);
+    static void on_idle_timer(void* data, uint64_t expirations) noexcept;
+    void handle_idle_tick() noexcept;
+    void finish_quiescent_episode(std::uint64_t now_ns) noexcept;
+    void fail_stream() noexcept;
     void teardown() noexcept;
 
     AudioDeviceManager& device_manager_;
@@ -39,19 +49,42 @@ private:
     pw_context* context_ = nullptr;
     pw_core* core_ = nullptr;
     pw_stream* stream_ = nullptr;
+    pw_loop* data_loop_ = nullptr;
+    spa_source* idle_timer_ = nullptr;
     spa_hook listener_ {};
+    spa_hook core_listener_ {};
+    bool core_listener_added_ = false;
     AudioCaptureCallback block_callback_;
     AudioCaptureEventCallback event_callback_;
     AudioCaptureStateCallback state_callback_;
     AudioFormat format_ {};
     std::uint32_t frame_bytes_ = 0;
+    mutable std::mutex info_mutex_;
     AudioCaptureInfo info_ {};
     std::atomic<bool> running_ { false };
     std::atomic<bool> stopping_ { false };
+    std::atomic<bool> error_dispatch_pending_ { false };
+    std::atomic<std::uint64_t> audio_events_ { 0 };
+    std::atomic<std::uint64_t> callbacks_ { 0 };
+    std::atomic<std::uint64_t> captured_frames_ { 0 };
+    std::atomic<std::uint64_t> captured_bytes_ { 0 };
+    std::atomic<std::uint32_t> packet_frames_last_ { 0 };
+    std::atomic<std::uint32_t> packet_frames_min_ { 0 };
+    std::atomic<std::uint32_t> packet_frames_max_ { 0 };
     std::atomic<StreamGeneration> generation_ { kNoStreamGeneration };
     std::atomic<StreamGeneration> generation_counter_ { 0 };
     std::atomic<std::uint64_t> device_position_ { 0 };
-    AudioCaptureState last_state_ = AudioCaptureState::Quiescent;
+    // Idle/timer state is owned by the stream data loop (process + timer callbacks
+    // run on the same loop thread), kept atomic for diagnostics reads.
+    std::atomic<AudioCaptureState> capture_state_ { AudioCaptureState::Active };
+    std::atomic<std::uint64_t> last_packet_steady_ns_ { 0 };
+    std::atomic<std::uint64_t> last_end_qpc_ns_ { 0 };
+    std::atomic<bool> quiescent_ { false };
+    std::atomic<std::uint64_t> quiescent_events_ { 0 };
+    std::atomic<std::uint64_t> quiescent_ms_ { 0 };
+    std::atomic<std::uint64_t> quiescent_since_ms_ { 0 };
+    std::atomic<std::uint64_t> max_quiescent_ms_ { 0 };
+    std::atomic<std::uint64_t> last_resume_gap_frames_ { 0 };
     bool loop_started_ = false;
     bool startup_done_ = false;
     bool startup_failed_ = false;

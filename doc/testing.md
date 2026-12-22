@@ -16,7 +16,8 @@ fixture 以 `aqua_core/tests/`、`aqua_app/tests/`、
 | 记录时点 | 生命周期与工具边界加固（+36 = 1258；冷启动 marker、重预缓冲 target、Keepalive 外部停止与 JNI 数值边界 +4 = 1262）；clean-refactor 新增 RTP counter、WASAPI 生命周期、GUI appendf、UI 字符串与 Core include 边界契约（+10 = 1272）；CR-7 Playout 拆分新增 trace golden 与 marker 丢失后 HoldTimeout 回归（+2 = 1274）；CR-9 共享 SignalGuard 新增首次/第二次信号子进程回归（+2 = 1276）；CR-10 GUI 外观公共件新增默认值/归一化、序列化、主题度量、headless 控件与两端 round-trip（+7 = 1283）；CR-11 Runtime 公共 TEST ONLY 访问器迁移并新增编译期公共 API 契约（+1 = 1284）；CR-12 模块头目标 DAG、include boundary 契约强化与旧诊断头转发兼容回归（+1 = 1285）；CR-13 服务端直接切换成功/Fatal 与双族 UDP 健康 degraded/recovered 回归（+3 = 1288），2026-11-30；SDL 日志桥（SDL_Log → 调试器输出字符串 + aqua logger 早环/drain）新增早环顺序与级别映射回归（+1 = 1289）；日志面板行级选择状态机与复制格式契约（+6 = 1295）；i18n 预处理：导航/状态层扫剿入目录 + UI 字符串棘轮契约（+1 = 1296），2026-12-01；收口后审查修复批：退化几何 hold 钉界 + clean-disconnect 回归 + observe_bl 门控（+3 = 1302）、GUI 日志级别夹制纯函数（+1 = 1303），2026-12-02；连接空闲看门狗、GUI 重连策略与过期会话字段完整性回归（+18 = 1321），2026-12-13（**仅 Debug 实测**，Release 未复跑） |
 | 历史基线 | 整理收尾 964；加入仅测试用的稳定性实验（8 个仿真用例）后 972；stall 事件触发评估生产测试 +9（8 个事件评估语义 + 1 个 CLI 契约）后 981；stall cap 120ms 仿真实验 +6 = 987；评估门回归 +3 = 990；手工 floor target +8 = 998；u16 floor 冻结回归 +1 = 999；server CLI/codec 能力扩展 +11 = 1010；默认流可表达性/协商回退修复 +11 = 1021；P0 毫秒→微秒共享换算 +4、slots NaN/Inf 守卫 +2、Core playout finite 校验 +4、服务端能力共享换算 +1、CLI 取整/非有限契约 +2 = 1034；ms-unit 清理 P2 +4 = 1038；ms-unit 清理 P3 +7 = 1045；ms-unit 清理 P4（固定 target 毫秒权威口径）+17 = 1062；C API 旧代际（`create_ex` / present 位图 / 毫秒映射）+7 = 1069；Android JNI 旧毫秒负载映射 +4 = 1073；PCM 掩盖质量基线（P0）+6 = 1079；时间域 PCM 掩盖（P1）+4 = 1083；PCM 历史环按采样率换算（40ms）+3 = 1086；PCM 模板收口 +1 = 1087；PCM 亚槽洞模板顺序修复 +4 = 1091；Android/C API 旧代际用例 19→11 = 1083；音频默认值来源测试 +1 = 1084；focused audit fixes +2 = 1086；audit hardening（块环 2、漂移阶跃 1、控制面 2）+5 = 1091；min-envelope/±300ppm 速率权限表征 +5 = 1096；源时间线跳变回归 +1 = 1097。均仅作历史记录，**不是当前契约**                      |
 
-1321 是 Windows/当前选项下 **Debug** 的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试，C API 默认关闭时也没有 `aqua_capi_test`
+1321 是 Windows/当前选项下 **Debug** 的基线，不是跨平台常量：Linux/macOS 没有 WASAPI 测试（Linux 另有
+`aqua_pipewire_tests`，依赖真实 PipeWire 会话，无会话时 `GTEST_SKIP`），C API 默认关闭时也没有 `aqua_capi_test`
 ；Android 完全没有 ctest 入口。设备相关用例在机器没有默认 WASAPI 端点时会 `GTEST_SKIP`（跳过不是 disabled，也不是失败）。纯文档变更不要求重跑
 ctest；代码/测试/CMake 变更必须重跑并更新本表。
 
@@ -95,6 +96,7 @@ ctest --test-dir cmake_build/windows-x64-debug -C Debug --output-on-failure
 | `aqua_wasapi_device_manager_tests` | WASAPI 设备枚举/默认设备/格式解析                                                                                                                                                                                                                                                                                                                         | 仅 Windows；无设备时 SKIP                   |
 | `aqua_wasapi_capture_tests`        | WASAPI 采集 loopback/input、格式/生命周期                                                                                                                                                                                                                                                                                                                 | 仅 Windows；无设备时 SKIP                   |
 | `aqua_wasapi_playback_tests`       | WASAPI 回放、引擎周期、端点水位、MMCSS、stop/start                                                                                                                                                                                                                                                                                                        | 仅 Windows；无设备时 SKIP                   |
+| `aqua_pipewire_tests`              | PipeWire SPA 格式/延迟映射 helper、钉住缺失目标快速失败、采集/播放 start/stop 回调栅栏                                                                                                                                                                                                                                                                     | 仅 Linux；无 PipeWire 会话时 SKIP            |
 | `aqua_capi_header_c`               | 用 C11 编译并链接公共 C API 头，验证纯 C 调用方可访问版本、hash 与 ABI 查询                                                                                                                                                                                                                                                                               | `AQUA_BUILD_C_API=ON`（Windows 两配置）     |
 | `aqua_capi_test`                   | C API 版本/枚举名、单一 config 的校验与字段装配、JNI 数值负载（长度/整数/范围/设备 id）与有界浮点转整数、生命周期与 last_error、5 组快照 field_count、null handle 防护                                                                                                                                                                                    | `AQUA_BUILD_C_API=ON`（Windows 两配置）     |
 | `aqua_cli_contract_tests`          | CLI 解析器与 Core 的契约：端点校验、客户端/服务端选项                                                                                                                                                                                                                                                                                                     | `AQUA_BUILD_APPS=ON`                        |
@@ -340,7 +342,8 @@ reset
   `AQUA_GUI_DEMO=1` + `AQUA_GUI_SCREENSHOT` 预览「连接 / 统计 / 高级」，再用真实
   `aqua_server_cli` + `AQUA_GUI_AUTOCONNECT=1` 验证连接/协商/播放。服务端 GUI 的毫秒口径迁移同样用
   `AQUA_GUI_AUTOSTART=1` + 截图验证。
-- **Linux/macOS**：可以构建但没有音频后端；它们的测试只覆盖与平台无关的领域/协议部分，不证明这两个平台能出声。
+- **Linux/macOS**：Linux 使用 PipeWire，`aqua_pipewire_tests` 覆盖 helper 与真实 PipeWire 会话生命周期（无会话或
+  无设备时 SKIP）；macOS 可以构建但没有音频后端。
 - **C API/JNI**：host C API 测试覆盖版本/枚举、配置校验与装配、JNI 数值负载、生命周期、 null 防护与 5 组快照
   field_count；配置负载装配与 Android 共用同一头文件。诊断字段条数仍只有 Android 编译期 `static_assert`；两者都不执行
   Android 运行期，真机行为由手动验证。
@@ -391,7 +394,8 @@ reset
 - **无 link-local 端到端**：地址解析/族逻辑有用例，但没有真实 link-local 网卡 + 对端的端到端测试。
 - **无重连/会话恢复测试**：core 不做重连；resync 是合成回归，生产没有触发器。
 - **不测未实现能力**：FEC/NACK/RTX、自适应码率、100ms 级弹性容量、`capture_block_frames` 都没有实现，因此没有对应测试，也不应写成“待补测试”。
-- **平台覆盖有条件**：WASAPI 依赖真实端点；Linux/macOS 无音频后端；Android 只构建 APK。
+- **平台覆盖有条件**：WASAPI 依赖真实端点；PipeWire 测试依赖运行中的 PipeWire 会话与设备（缺失时 SKIP）；macOS
+  无音频后端；Android 只构建 APK。
 
 ## 10. 关联文档
 

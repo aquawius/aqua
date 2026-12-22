@@ -159,6 +159,25 @@ if (WIN32)
     aqua_discover_tests(aqua_wasapi_capture_tests)
 endif ()
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # Linux PipeWire 后端测试：纯 helper + 真实 PipeWire 会话（无会话时 SKIP）。
+    add_executable(aqua_pipewire_tests
+            devices/pipewire_common_test.cpp
+            pipewire_backends_test.cpp
+    )
+    target_include_directories(aqua_pipewire_tests PRIVATE
+            ${CMAKE_CURRENT_SOURCE_DIR}/../../src
+    )
+    target_link_libraries(aqua_pipewire_tests PRIVATE
+            aqua_client_core
+            aqua_server_core
+            GTest::gtest_main
+            Threads::Threads
+    )
+    include(GoogleTest)
+    aqua_discover_tests(aqua_pipewire_tests)
+endif ()
+
 if (WIN32)
     add_executable(aqua_wasapi_playback_tests
             playback/wasapi_audio_playback_test.cpp

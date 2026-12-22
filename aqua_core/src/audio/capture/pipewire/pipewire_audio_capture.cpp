@@ -1,33 +1,38 @@
 #include "audio/capture/pipewire/pipewire_audio_capture.h"
 
+#include "audio/devices/pipewire/pipewire_common.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/logger/logger.h"
+#include "aqua/util/steady_time.h"
 
+#include <pipewire/context.h>
+#include <pipewire/data-loop.h>
+#include <pipewire/loop.h>
 #include <pipewire/pipewire.h>
 #include <spa/param/audio/format-utils.h>
 #include <spa/param/audio/raw.h>
 
 #include <algorithm>
 #include <cerrno>
+#include <chrono>
+#include <cmath>
 #include <cstring>
 #include <expected>
+#include <limits>
 #include <mutex>
 #include <string>
 
 namespace aqua::audio::pipewire {
 namespace {
 
-std::optional<spa_audio_format> spa_format(AudioEncoding encoding)
+constexpr std::uint32_t kIdleTickMs = 20;
+constexpr std::uint32_t kQuiescentAfterMs = 40;
+
+std::uint64_t frames_to_ns(std::uint32_t frames, std::uint32_t rate) noexcept
 {
-    switch (encoding) {
-    case AudioEncoding::PCM_U8: return SPA_AUDIO_FORMAT_U8;
-    case AudioEncoding::PCM_S16LE: return SPA_AUDIO_FORMAT_S16_LE;
-    case AudioEncoding::PCM_S32LE: return SPA_AUDIO_FORMAT_S32_LE;
-    case AudioEncoding::PCM_F32LE: return SPA_AUDIO_FORMAT_F32_LE;
-    case AudioEncoding::PCM_S24LE:
-    case AudioEncoding::INVALID: return std::nullopt;
-    }
-    return std::nullopt;
+    if (rate == 0) return 0;
+    return static_cast<std::uint64_t>(std::llround(
+        static_cast<double>(frames) * 1'000'000'000.0 / static_cast<double>(rate)));
 }
 
 } // namespace
@@ -52,53 +57,101 @@ std::expected<void, AudioError> PipeWireAudioCapture::start(
         ? AudioDeviceDirection::OUTPUT : AudioDeviceDirection::INPUT;
     AudioFormat requested = config.format.value_or(AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 });
     if (!requested.is_valid()) return std::unexpected(AudioError::InvalidArgument);
-    if (!spa_format(requested.encoding)) return std::unexpected(AudioError::FormatUnsupported);
+    if (!to_spa_format(requested.encoding)) return std::unexpected(AudioError::FormatUnsupported);
     if (config.route.is_pinned()) {
         const auto resolved = device_manager_.resolve(direction, config.route.endpoint_request());
         if (!resolved) return std::unexpected(resolved.error());
     }
 
     try {
-        static std::once_flag init_once;
-        std::call_once(init_once, [] { pw_init(nullptr, nullptr); });
+        ensure_pipewire_initialized();
         block_callback_ = std::move(block_callback);
         event_callback_ = std::move(event_callback);
         state_callback_ = std::move(state_callback);
         format_ = requested;
         frame_bytes_ = format_.frame_bytes();
+        const auto latency_frames = resolve_latency_frames(format_, config.frames_per_buffer);
+        const auto latency = latency_fraction(latency_frames, format_.sample_rate);
         device_position_.store(0, std::memory_order_relaxed);
-        last_state_ = AudioCaptureState::Quiescent;
+        audio_events_.store(0, std::memory_order_relaxed);
+        callbacks_.store(0, std::memory_order_relaxed);
+        captured_frames_.store(0, std::memory_order_relaxed);
+        captured_bytes_.store(0, std::memory_order_relaxed);
+        packet_frames_last_.store(0, std::memory_order_relaxed);
+        packet_frames_min_.store(0, std::memory_order_relaxed);
+        packet_frames_max_.store(0, std::memory_order_relaxed);
+        error_dispatch_pending_.store(false, std::memory_order_release);
+        capture_state_.store(AudioCaptureState::Active, std::memory_order_relaxed);
+        last_packet_steady_ns_.store(0, std::memory_order_relaxed);
+        last_end_qpc_ns_.store(0, std::memory_order_relaxed);
+        quiescent_.store(false, std::memory_order_relaxed);
+        quiescent_events_.store(0, std::memory_order_relaxed);
+        quiescent_ms_.store(0, std::memory_order_relaxed);
+        quiescent_since_ms_.store(0, std::memory_order_relaxed);
+        max_quiescent_ms_.store(0, std::memory_order_relaxed);
+        last_resume_gap_frames_.store(0, std::memory_order_relaxed);
         stopping_.store(false, std::memory_order_release);
         startup_done_ = false;
         startup_failed_ = false;
 
         loop_ = pw_thread_loop_new("aqua-capture", nullptr);
-        if (loop_ == nullptr) { teardown(); return std::unexpected(AudioError::BackendFailed); }
+        if (loop_ == nullptr) { stop(); return std::unexpected(AudioError::BackendFailed); }
         context_ = pw_context_new(pw_thread_loop_get_loop(loop_), nullptr, 0);
-        if (context_ == nullptr) { teardown(); return std::unexpected(AudioError::BackendFailed); }
+        if (context_ == nullptr) { stop(); return std::unexpected(AudioError::BackendFailed); }
+        if (auto* data_loop = pw_context_get_data_loop(context_)) {
+            data_loop_ = pw_data_loop_get_loop(data_loop);
+        }
+        if (data_loop_ == nullptr) { stop(); return std::unexpected(AudioError::BackendFailed); }
+        idle_timer_ = pw_loop_add_timer(data_loop_, on_idle_timer, this);
+        timespec tick { };
+        tick.tv_sec = 0;
+        tick.tv_nsec = static_cast<long>(kIdleTickMs) * 1'000'000L;
+        if (idle_timer_ == nullptr
+            || pw_loop_update_timer(data_loop_, idle_timer_, &tick, &tick, false) < 0) {
+            stop();
+            return std::unexpected(AudioError::BackendFailed);
+        }
         core_ = pw_context_connect(context_, nullptr, 0);
         if (core_ == nullptr) {
             const auto error = (errno == EACCES || errno == EPERM)
                 ? AudioError::PermissionDenied : AudioError::BackendFailed;
-            teardown();
+            stop();
             return std::unexpected(error);
         }
-        if (pw_thread_loop_start(loop_) < 0) { teardown(); return std::unexpected(AudioError::BackendFailed); }
+        if (pw_thread_loop_start(loop_) < 0) { stop(); return std::unexpected(AudioError::BackendFailed); }
         loop_started_ = true;
 
         pw_thread_loop_lock(loop_);
-        pw_properties* properties = config.route.is_pinned()
-            ? pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture",
-                PW_KEY_MEDIA_ROLE, "Production", PW_KEY_TARGET_OBJECT,
-                config.route.endpoint_request()->value().c_str(), nullptr)
-            : pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio", PW_KEY_MEDIA_CATEGORY, "Capture",
-                PW_KEY_MEDIA_ROLE, "Production", nullptr);
-        if (config.source == AudioCaptureSource::OUTPUT_LOOPBACK && properties != nullptr) {
+        static const pw_core_events core_events = [] {
+            pw_core_events events {};
+            events.version = PW_VERSION_CORE_EVENTS;
+            events.error = on_core_error;
+            return events;
+        }();
+        pw_core_add_listener(core_, &core_listener_, &core_events, this);
+        core_listener_added_ = true;
+        pw_properties* properties = pw_properties_new(PW_KEY_MEDIA_TYPE, "Audio",
+            PW_KEY_MEDIA_CATEGORY, "Capture", PW_KEY_MEDIA_ROLE, "Production", nullptr);
+        if (properties == nullptr) {
+            pw_thread_loop_unlock(loop_);
+            stop();
+            return std::unexpected(AudioError::BackendFailed);
+        }
+        pw_properties_set(properties, PW_KEY_NODE_LATENCY, latency.c_str());
+        if (config.route.is_pinned()) {
+            const auto requested_device = config.route.endpoint_request();
+            pw_properties_set(properties, PW_KEY_TARGET_OBJECT, requested_device->value().c_str());
+            pw_properties_set(properties, "node.dont-fallback", "true");
+            pw_properties_set(properties, PW_KEY_NODE_DONT_RECONNECT, "true");
+        }
+        if (config.source == AudioCaptureSource::OUTPUT_LOOPBACK) {
             pw_properties_set(properties, PW_KEY_STREAM_CAPTURE_SINK, "true");
         }
-        if (properties != nullptr) stream_ = pw_stream_new(core_, "Aqua capture", properties);
+        stream_ = pw_stream_new(core_, "Aqua capture", properties);
         if (stream_ == nullptr) {
-            pw_thread_loop_unlock(loop_); teardown(); return std::unexpected(AudioError::BackendFailed);
+            pw_thread_loop_unlock(loop_);
+            stop();
+            return std::unexpected(AudioError::BackendFailed);
         }
 
         static const pw_stream_events events {
@@ -120,16 +173,21 @@ std::expected<void, AudioError> PipeWireAudioCapture::start(
         std::uint8_t pod_storage[1024] {};
         spa_pod_builder builder = SPA_POD_BUILDER_INIT(pod_storage, sizeof(pod_storage));
         spa_audio_info_raw raw {};
-        raw.format = *spa_format(format_.encoding);
+        raw.format = *to_spa_format(format_.encoding);
         raw.rate = format_.sample_rate;
         raw.channels = format_.channels;
-        if (raw.channels > 0) raw.position[0] = SPA_AUDIO_CHANNEL_FL;
-        if (raw.channels > 1) raw.position[1] = SPA_AUDIO_CHANNEL_FR;
+        if (raw.channels == 1) raw.position[0] = SPA_AUDIO_CHANNEL_MONO;
+        else if (raw.channels == 2) {
+            raw.position[0] = SPA_AUDIO_CHANNEL_FL;
+            raw.position[1] = SPA_AUDIO_CHANNEL_FR;
+        } else raw.flags = SPA_AUDIO_FLAG_UNPOSITIONED;
         const spa_pod* params[] = { spa_format_audio_raw_build(&builder, SPA_PARAM_EnumFormat, &raw) };
         if (params[0] == nullptr || pw_stream_connect(stream_, PW_DIRECTION_INPUT, PW_ID_ANY,
                 static_cast<pw_stream_flags>(PW_STREAM_FLAG_AUTOCONNECT | PW_STREAM_FLAG_MAP_BUFFERS
                     | PW_STREAM_FLAG_RT_PROCESS), params, 1) < 0) {
-            pw_thread_loop_unlock(loop_); teardown(); return std::unexpected(AudioError::BackendFailed);
+            pw_thread_loop_unlock(loop_);
+            stop();
+            return std::unexpected(AudioError::BackendFailed);
         }
 
         timespec deadline {};
@@ -137,28 +195,68 @@ std::expected<void, AudioError> PipeWireAudioCapture::start(
         int wait_result = 0;
         while (!startup_done_ && wait_result >= 0) wait_result = pw_thread_loop_timed_wait_full(loop_, &deadline);
         if (!startup_done_ || startup_failed_) {
-            pw_thread_loop_unlock(loop_); teardown();
+            pw_thread_loop_unlock(loop_);
+            stop();
             return std::unexpected(wait_result == -ETIMEDOUT ? AudioError::DeviceUnavailable : AudioError::BackendFailed);
         }
 
         const auto generation = generation_counter_.fetch_add(1, std::memory_order_acq_rel) + 1;
         generation_.store(generation, std::memory_order_release);
-        info_ = AudioCaptureInfo { format_, 0 };
+        {
+            std::lock_guard lock(info_mutex_);
+            info_ = AudioCaptureInfo { format_, latency_frames };
+        }
         running_.store(true, std::memory_order_release);
         pw_thread_loop_unlock(loop_);
-        log_debug_fmt("event=capture.started backend=pipewire generation={} source={} rate={} channels={}",
+        log_debug_fmt("event=capture.started backend=pipewire generation={} source={} rate={} channels={} latency_frames={}",
             generation, config.source == AudioCaptureSource::OUTPUT_LOOPBACK ? "loopback" : "input",
-            format_.sample_rate, format_.channels);
+            format_.sample_rate, format_.channels, latency_frames);
         return {};
     } catch (...) {
-        teardown();
+        stop();
         return std::unexpected(AudioError::BackendFailed);
     }
 }
 
-AudioCaptureInfo PipeWireAudioCapture::info() const noexcept { return info_; }
+AudioCaptureInfo PipeWireAudioCapture::info() const noexcept
+{
+    try {
+        std::lock_guard lock(info_mutex_);
+        return info_;
+    } catch (...) {
+        return AudioCaptureInfo { };
+    }
+}
+
 bool PipeWireAudioCapture::is_running() const noexcept { return running_.load(std::memory_order_acquire); }
 StreamGeneration PipeWireAudioCapture::generation() const noexcept { return generation_.load(std::memory_order_acquire); }
+
+AudioCaptureStats PipeWireAudioCapture::stats() const noexcept
+{
+    AudioCaptureStats result {};
+    result.audio_events = audio_events_.load(std::memory_order_relaxed);
+    result.packet_queries = result.audio_events;
+    result.callbacks = callbacks_.load(std::memory_order_relaxed);
+    result.packets_ready = result.callbacks;
+    result.get_buffer_success = result.callbacks;
+    result.quiescent_events = quiescent_events_.load(std::memory_order_relaxed);
+    result.quiescent_ms = quiescent_ms_.load(std::memory_order_relaxed);
+    result.state = capture_state_.load(std::memory_order_relaxed);
+    result.last_resume_gap_frames = last_resume_gap_frames_.load(std::memory_order_relaxed);
+    const auto quiescent_since = quiescent_since_ms_.load(std::memory_order_acquire);
+    if (quiescent_since != 0) {
+        const auto now_ms = util::steady_now_ns() / 1'000'000;
+        result.current_quiescent_ms = now_ms > quiescent_since ? now_ms - quiescent_since : 0;
+    }
+    result.max_quiescent_ms = max_quiescent_ms_.load(std::memory_order_relaxed);
+    result.captured_frames = captured_frames_.load(std::memory_order_relaxed);
+    result.captured_bytes = captured_bytes_.load(std::memory_order_relaxed);
+    result.packet_frames_last = packet_frames_last_.load(std::memory_order_relaxed);
+    result.packet_frames_min = packet_frames_min_.load(std::memory_order_relaxed);
+    result.packet_frames_max = packet_frames_max_.load(std::memory_order_relaxed);
+    result.stream_generation = generation();
+    return result;
+}
 
 void PipeWireAudioCapture::stop() noexcept
 {
@@ -166,12 +264,13 @@ void PipeWireAudioCapture::stop() noexcept
     running_.store(false, std::memory_order_release);
     generation_.store(kNoStreamGeneration, std::memory_order_release);
     teardown();
+    finish_quiescent_episode(util::steady_now_ns());
+    quiescent_.store(false, std::memory_order_relaxed);
     block_callback_ = {};
     event_callback_ = {};
     state_callback_ = {};
     frame_bytes_ = 0;
     format_ = {};
-    info_ = {};
     stopping_.store(false, std::memory_order_release);
 }
 
@@ -184,58 +283,169 @@ void PipeWireAudioCapture::teardown() noexcept
         pw_thread_loop_stop(loop_);
         loop_started_ = false;
     }
+    if (idle_timer_ != nullptr) {
+        if (data_loop_ != nullptr) pw_loop_destroy_source(data_loop_, idle_timer_);
+        idle_timer_ = nullptr;
+    }
+    data_loop_ = nullptr;
     if (stream_ != nullptr) { pw_stream_destroy(stream_); stream_ = nullptr; }
+    if (core_listener_added_) { spa_hook_remove(&core_listener_); core_listener_added_ = false; }
     if (core_ != nullptr) { pw_core_disconnect(core_); core_ = nullptr; }
     if (context_ != nullptr) { pw_context_destroy(context_); context_ = nullptr; }
     if (loop_ != nullptr) { pw_thread_loop_destroy(loop_); loop_ = nullptr; }
 }
 
-void PipeWireAudioCapture::on_state_changed(void* data, pw_stream_state, pw_stream_state state, const char*)
+void PipeWireAudioCapture::on_state_changed(void* data, pw_stream_state old_state,
+    pw_stream_state state, const char*)
 {
     auto& self = *static_cast<PipeWireAudioCapture*>(data);
     if (state == PW_STREAM_STATE_STREAMING) {
         self.startup_done_ = true;
-    } else if (state == PW_STREAM_STATE_ERROR) {
+    } else if (state == PW_STREAM_STATE_ERROR
+        || (state == PW_STREAM_STATE_UNCONNECTED && old_state != PW_STREAM_STATE_UNCONNECTED
+            && !self.stopping_.load(std::memory_order_acquire))) {
         self.startup_done_ = true;
         self.startup_failed_ = true;
-        self.running_.store(false, std::memory_order_release);
-        if (!self.stopping_.load(std::memory_order_acquire)
-            && self.generation() != kNoStreamGeneration && self.event_callback_) {
-            self.event_callback_(AudioStreamEvent { .error = AudioError::DeviceDisconnected,
-                .generation = self.generation() });
-        }
+        self.fail_stream();
     }
     if (self.loop_ != nullptr) pw_thread_loop_signal(self.loop_, false);
+}
+
+void PipeWireAudioCapture::on_core_error(void* data, uint32_t, int, int, const char*)
+{
+    auto& self = *static_cast<PipeWireAudioCapture*>(data);
+    self.startup_done_ = true;
+    self.startup_failed_ = true;
+    self.fail_stream();
+    if (self.loop_ != nullptr) pw_thread_loop_signal(self.loop_, false);
+}
+
+void PipeWireAudioCapture::fail_stream() noexcept
+{
+    const auto current = generation();
+    const bool notify = running_.load(std::memory_order_acquire)
+        && !stopping_.load(std::memory_order_acquire) && current != kNoStreamGeneration;
+    if (notify) error_dispatch_pending_.store(true, std::memory_order_release);
+    running_.store(false, std::memory_order_release);
+    if (notify && event_callback_) {
+        event_callback_(AudioStreamEvent { .error = AudioError::DeviceDisconnected, .generation = current });
+    }
+    if (notify) error_dispatch_pending_.store(false, std::memory_order_release);
+}
+
+void PipeWireAudioCapture::finish_quiescent_episode(std::uint64_t now_ns) noexcept
+{
+    const auto since_ms = quiescent_since_ms_.exchange(0, std::memory_order_acq_rel);
+    if (since_ms == 0) return;
+    const auto end_ms = now_ns / 1'000'000;
+    const auto ms = end_ms > since_ms ? end_ms - since_ms : 0;
+    quiescent_ms_.fetch_add(ms, std::memory_order_relaxed);
+    auto current_max = max_quiescent_ms_.load(std::memory_order_relaxed);
+    while (ms > current_max
+        && !max_quiescent_ms_.compare_exchange_weak(current_max, ms,
+            std::memory_order_relaxed, std::memory_order_relaxed)) {
+    }
+}
+
+void PipeWireAudioCapture::on_idle_timer(void* data, uint64_t) noexcept
+{
+    static_cast<PipeWireAudioCapture*>(data)->handle_idle_tick();
+}
+
+void PipeWireAudioCapture::handle_idle_tick() noexcept
+{
+    if (!is_running() || stopping_.load(std::memory_order_acquire)) return;
+    const auto now_ns = util::steady_now_ns();
+    const auto last_packet = last_packet_steady_ns_.load(std::memory_order_relaxed);
+    if (last_packet == 0 || now_ns <= last_packet) return;
+    if (now_ns - last_packet < static_cast<std::uint64_t>(kQuiescentAfterMs) * 1'000'000ULL) return;
+    if (!quiescent_.exchange(true, std::memory_order_acq_rel)) {
+        quiescent_events_.fetch_add(1, std::memory_order_relaxed);
+        quiescent_since_ms_.store(now_ns / 1'000'000, std::memory_order_release);
+        capture_state_.store(AudioCaptureState::Quiescent, std::memory_order_relaxed);
+        if (state_callback_) {
+            state_callback_(AudioCaptureStateEvent { .state = AudioCaptureState::Quiescent,
+                .gap_frames = 0, .generation = generation() });
+        }
+    }
+    if (block_callback_) {
+        block_callback_(AudioBlock { .data = {}, .qpc_ns = now_ns,
+            .flags = static_cast<std::uint32_t>(AudioBlockFlag::TimelineTick) });
+    }
 }
 
 void PipeWireAudioCapture::on_process(void* data) noexcept
 {
     auto& self = *static_cast<PipeWireAudioCapture*>(data);
+    self.audio_events_.fetch_add(1, std::memory_order_relaxed);
     pw_buffer* buffer = self.stream_ != nullptr ? pw_stream_dequeue_buffer(self.stream_) : nullptr;
-    if (buffer == nullptr || buffer->buffer == nullptr || buffer->buffer->n_datas == 0) return;
+    if (buffer == nullptr) return;
+    if (buffer->buffer == nullptr || buffer->buffer->n_datas == 0) {
+        (void)pw_stream_queue_buffer(self.stream_, buffer);
+        return;
+    }
     spa_data& audio = buffer->buffer->datas[0];
+    const auto data_size = static_cast<std::size_t>(audio.maxsize);
+    const bool stride_ok = audio.chunk != nullptr
+        && (audio.chunk->stride == 0
+            || audio.chunk->stride == static_cast<std::int32_t>(self.frame_bytes_));
     if (audio.data != nullptr && audio.chunk != nullptr && self.frame_bytes_ != 0
-        && audio.chunk->stride == static_cast<std::int32_t>(self.frame_bytes_)
-        && audio.chunk->offset <= audio.maxsize) {
-        const auto bytes = std::min<std::size_t>(audio.chunk->size,
-            audio.maxsize - audio.chunk->offset);
+        && data_size != 0 && stride_ok) {
+        const auto offset = static_cast<std::size_t>(audio.chunk->offset) % data_size;
+        const auto bytes = std::min<std::size_t>(audio.chunk->size, data_size - offset);
         const auto frames = bytes / self.frame_bytes_;
         const auto aligned_bytes = frames * self.frame_bytes_;
-        if (frames != 0 && self.block_callback_) {
+        if (frames != 0 && self.is_running()
+            && !self.stopping_.load(std::memory_order_acquire)) {
+            const auto now_steady = util::steady_now_ns();
+            self.last_packet_steady_ns_.store(now_steady, std::memory_order_relaxed);
+            pw_time stream_time {};
+            const bool have_time = pw_stream_get_time_n(self.stream_, &stream_time, sizeof(stream_time)) >= 0
+                && stream_time.now > 0;
+            const std::uint64_t qpc_ns = have_time
+                ? static_cast<std::uint64_t>(stream_time.now)
+                : now_steady;
+            const bool resumed = self.quiescent_.exchange(false, std::memory_order_acq_rel);
+            std::uint64_t resume_gap_frames = 0;
+            if (resumed) {
+                self.finish_quiescent_episode(now_steady);
+                const auto last_end_qpc = self.last_end_qpc_ns_.load(std::memory_order_relaxed);
+                if (last_end_qpc != 0 && qpc_ns > last_end_qpc) {
+                    const auto gap_ns = qpc_ns - last_end_qpc;
+                    resume_gap_frames = static_cast<std::uint64_t>(std::llround(
+                        static_cast<double>(gap_ns) * static_cast<double>(self.format_.sample_rate)
+                        / 1'000'000'000.0));
+                }
+                self.last_resume_gap_frames_.store(resume_gap_frames, std::memory_order_relaxed);
+            }
             const auto position = self.device_position_.fetch_add(frames, std::memory_order_relaxed);
+            const auto count = static_cast<std::uint32_t>(frames);
+            self.callbacks_.fetch_add(1, std::memory_order_relaxed);
+            self.captured_frames_.fetch_add(frames, std::memory_order_relaxed);
+            self.captured_bytes_.fetch_add(aligned_bytes, std::memory_order_relaxed);
+            self.packet_frames_last_.store(count, std::memory_order_relaxed);
+            const auto minimum = self.packet_frames_min_.load(std::memory_order_relaxed);
+            if (minimum == 0 || count < minimum) self.packet_frames_min_.store(count, std::memory_order_relaxed);
+            if (count > self.packet_frames_max_.load(std::memory_order_relaxed)) {
+                self.packet_frames_max_.store(count, std::memory_order_relaxed);
+            }
+            self.capture_state_.store(AudioCaptureState::Active, std::memory_order_relaxed);
             const AudioBlock block {
-                .data = std::span<const std::byte>(static_cast<const std::byte*>(audio.data) + audio.chunk->offset,
+                .data = std::span<const std::byte>(static_cast<const std::byte*>(audio.data) + offset,
                     aligned_bytes),
                 .device_position = position,
-                .qpc_ns = 0,
-                .frames = static_cast<std::uint32_t>(frames),
+                .qpc_ns = qpc_ns,
+                .frames = count,
                 .flags = 0,
             };
             self.block_callback_(block);
-            if (self.last_state_ != AudioCaptureState::Active) {
-                self.last_state_ = AudioCaptureState::Active;
-                if (self.state_callback_) self.state_callback_(AudioCaptureStateEvent {
-                    .state = AudioCaptureState::Active, .gap_frames = 0, .generation = self.generation() });
+            self.last_end_qpc_ns_.store(util::saturating_add_u64(qpc_ns,
+                frames_to_ns(count, self.format_.sample_rate)), std::memory_order_relaxed);
+            if (resumed && self.state_callback_) {
+                self.state_callback_(AudioCaptureStateEvent {
+                    .state = AudioCaptureState::Active,
+                    .gap_frames = resume_gap_frames,
+                    .generation = self.generation() });
             }
         }
     }

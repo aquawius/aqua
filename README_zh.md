@@ -46,11 +46,11 @@ Opus 可以按会话/流协商。
 |---------|-------------------------|--------|-----------------------------------------------------|
 | Windows | WASAPI input / loopback | WASAPI | CLI server/client 与桌面 GUI；可实际使用            |
 | Android | —                       | AAudio | 接收端 App（arm64-v8a，Android 9+）；**采集未实现** |
-| Linux   | —                       | —      | 仅构建骨架，无音频后端                              |
+| Linux   | PipeWire input / loopback | PipeWire | CLI server/client 与桌面 GUI，提供 x64 preset      |
 | macOS   | —                       | —      | 仅构建骨架，无音频后端                              |
 
-Android 目前只有播放：不能当 Server，也不能采集。Linux/macOS 的 preset 可以配置和编译，
-但打不开音频设备。完整的产品状态、已接受的残余与开放工作见 [doc/status.md](doc/status.md)。
+Android 目前只有播放，不能当 Server，也不能采集。Linux 需要运行中的 PipeWire 用户会话，见
+[Linux 使用说明](doc/linux.md)。macOS 暂无音频后端。完整的产品状态、已接受的残余与开放工作见 [doc/status.md](doc/status.md)。
 
 ## 快速开始
 
@@ -126,7 +126,7 @@ cmake --build --preset windows-x64-release --parallel
 
 `aqua_client_gui` / `aqua_server_gui`（Dear ImGui + SDL3）与 CLI 用同一组桌面 preset 构建。客户端提供连接、播放设备选择、流请求（编码 /
 打包时长 / Opus 码率）、9 个毫秒播放参数、设备/端点调节、诊断与实时日志；服务端提供服务参数（端口 / 绑定 / 采集设备 / 默认编码 /
-毫秒打包时长 / 会话）、会话列表与全量诊断。Linux/macOS 可以构建，但没有音频后端时无法建立会话。
+毫秒打包时长 / 会话）、会话列表与全量诊断。Linux 使用 PipeWire，macOS 暂无法建立音频会话。
 
 ### Android App
 
@@ -174,9 +174,11 @@ ctest --preset windows-x64-release
 
 ### CI 与发布
 
-CI 的两个 job 都是手动触发（`workflow_dispatch`，可选 `windows` / `android` / `all`）：Windows job 构建 Debug 与 Release
+CI 手动触发（`workflow_dispatch`，可选 `windows` / `linux` / `android` / `all`）。Linux job 在 Ubuntu 24.04
+构建两种配置并上传产品二进制。Windows job 构建 Debug 与 Release
 并跑完整 `ctest`；Android job 构建两种 native 配置与两个 APK（debug 签名，因为 checkout 不带 keystore）。
-tag 触发 Release workflow，发布 Windows zip 与 Android APK 及 SHA-256 校验和。Android Release 签名需要仓库 secrets；
+tag 触发 Release workflow，发布 Windows zip、Linux x64 tar.gz 与 Android APK 及 SHA-256 校验和。Linux 包在
+Ubuntu 24.04 上构建，发布流程尚待云端验证。Android Release 签名需要仓库 secrets；
 不会发布 debug 签名的回退产物。
 
 ## 文档

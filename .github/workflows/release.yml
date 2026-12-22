@@ -169,6 +169,79 @@ jobs:
             release-assets/SHA256SUMS-windows-x64
           if-no-files-found: error
 
+  linux:
+    name: Linux x64 package (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      VCPKG_DISABLE_METRICS: '1'
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-14 g++-14 pkg-config ninja-build autoconf automake libtool autoconf-archive \
+            libpipewire-0.3-dev libspa-0.2-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libegl1-mesa-dev libgl1-mesa-dev libibus-1.0-dev libasound2-dev libpulse-dev \
+            libudev-dev libdecor-0-dev libdrm-dev libgbm-dev zip unzip
+
+      - name: Install CMake
+        uses: lukka/get-cmake@v4.5.1
+        with:
+          cmakeVersion: '4.4.5'
+          ninjaVersion: '1.13.2'
+
+      - name: Bootstrap vcpkg
+        run: |
+          baseline=$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])')
+          git init "$RUNNER_TEMP/vcpkg"
+          git -C "$RUNNER_TEMP/vcpkg" remote add origin https://github.com/microsoft/vcpkg.git
+          git -C "$RUNNER_TEMP/vcpkg" fetch --depth 1 origin "$baseline"
+          git -C "$RUNNER_TEMP/vcpkg" checkout --detach FETCH_HEAD
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+
+      - name: Build release
+        run: |
+          cmake --preset linux-x64-release -DAQUA_BUILD_TEST=OFF -DVCPKG_MANIFEST_FEATURES=gui \
+            '-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc' -DVCPKG_INSTALL_OPTIONS=--clean-after-build
+          cmake --build --preset linux-x64-release --parallel 2
+
+      - name: Package and check
+        run: |
+          version=${RELEASE_TAG#v}
+          dist="aqua-$version-linux-x64"
+          mkdir -p "$dist/bin" "$dist/licenses" "$dist/abi" release-assets
+          for binary in aqua_server_cli aqua_client_cli aqua_server_gui aqua_client_gui; do
+            src="cmake_build/linux-x64-release/aqua_app/Release/$binary"
+            case "$binary" in *_cli) "$src" --version ;; esac
+            ldd "$src" | tee /tmp/aqua-ldd.txt
+            if grep -q 'not found' /tmp/aqua-ldd.txt; then exit 1; fi
+            readelf --version-info "$src" > "$dist/abi/$binary.txt"
+            cp "$src" "$dist/bin/"
+          done
+          for license in cmake_build/linux-x64-release/vcpkg_installed/x64-linux/share/*/copyright; do
+            [ -f "$license" ] || continue
+            package=$(basename "$(dirname "$license")")
+            cp "$license" "$dist/licenses/$package.txt"
+          done
+          cp doc/linux.md "$dist/README-linux.md"
+          cp LICENSE "$dist/LICENSE"
+          tar -czf "release-assets/$dist.tar.gz" "$dist"
+          (cd release-assets && sha256sum "$dist.tar.gz" > SHA256SUMS-linux-x64)
+
+      - name: Upload Linux package
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: aqua-linux-x64-release
+          path: release-assets/*
+          if-no-files-found: error
+
   android:
     name: Android arm64 package
     runs-on: windows-2025-vs2026
@@ -452,7 +525,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
-    needs: [ windows, android ]
+    needs: [ windows, linux, android ]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -478,6 +551,12 @@ jobs:
           name: aqua-${{ needs.android.outputs.version }}-android-arm64
           path: release-assets
 
+      - name: Download Linux release assets
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: aqua-linux-x64-release
+          path: release-assets
+
       - name: List release assets
         run: ls -lh release-assets
 
@@ -487,6 +566,7 @@ jobs:
           subject-path: |
             release-assets/*.zip
             release-assets/*.apk
+            release-assets/*.tar.gz
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3.0.6
@@ -497,4 +577,6 @@ jobs:
           files: |
             release-assets/*.zip
             release-assets/*.apk
+            release-assets/*.tar.gz
+            release-assets/SHA256SUMS-*
           fail_on_unmatched_files: true

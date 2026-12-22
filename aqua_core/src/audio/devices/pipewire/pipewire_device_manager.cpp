@@ -1,10 +1,13 @@
 #include "audio/devices/pipewire/pipewire_device_manager.h"
 
+#include "audio/devices/pipewire/pipewire_common.h"
 #include "aqua/logger/logger.h"
 
 #include <pipewire/pipewire.h>
+#include <pipewire/extensions/metadata.h>
 #include <spa/utils/dict.h>
 #include <spa/utils/hook.h>
+#include <spa/utils/json.h>
 
 #include <algorithm>
 #include <charconv>
@@ -29,20 +32,26 @@ class Query final {
 public:
     ~Query()
     {
+        if (metadata_hook_added_) spa_hook_remove(&metadata_hook_);
+        if (metadata_ != nullptr) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(metadata_));
         if (registry_hook_added_) spa_hook_remove(&registry_hook_);
         if (registry_ != nullptr) pw_proxy_destroy(reinterpret_cast<pw_proxy*>(registry_));
         if (core_hook_added_) spa_hook_remove(&core_hook_);
         if (core_ != nullptr) pw_core_disconnect(core_);
         if (context_ != nullptr) pw_context_destroy(context_);
+        if (timer_ != nullptr) pw_loop_destroy_source(pw_main_loop_get_loop(loop_), timer_);
         if (loop_ != nullptr) pw_main_loop_destroy(loop_);
     }
 
     bool run()
     {
-        static std::once_flag init_once;
-        std::call_once(init_once, [] { pw_init(nullptr, nullptr); });
+        ensure_pipewire_initialized();
         loop_ = pw_main_loop_new(nullptr);
         if (loop_ == nullptr) return false;
+        timer_ = pw_loop_add_timer(pw_main_loop_get_loop(loop_), on_timeout, this);
+        timespec timeout { 3, 0 };
+        if (timer_ == nullptr || pw_loop_update_timer(pw_main_loop_get_loop(loop_), timer_,
+                &timeout, nullptr, false) < 0) return false;
         context_ = pw_context_new(pw_main_loop_get_loop(loop_), nullptr, 0);
         if (context_ == nullptr) return false;
         core_ = pw_context_connect(context_, nullptr, 0);
@@ -51,17 +60,13 @@ public:
             return false;
         }
 
-        static const pw_core_events core_events {
-            .version = PW_VERSION_CORE_EVENTS,
-            .info = nullptr,
-            .done = on_done,
-            .ping = nullptr,
-            .error = on_error,
-            .remove_id = nullptr,
-            .bound_id = nullptr,
-            .add_mem = nullptr,
-            .remove_mem = nullptr,
-        };
+        static const pw_core_events core_events = [] {
+            pw_core_events events {};
+            events.version = PW_VERSION_CORE_EVENTS;
+            events.done = on_done;
+            events.error = on_error;
+            return events;
+        }();
         pw_core_add_listener(core_, &core_hook_, &core_events, this);
         core_hook_added_ = true;
 
@@ -92,7 +97,20 @@ public:
         if (!selected.empty()) {
             auto best = std::max_element(selected.begin(), selected.end(),
                 [](const auto& a, const auto& b) { return a.priority < b.priority; });
-            best->device.is_default = true;
+            const bool default_seen = direction == AudioDeviceDirection::OUTPUT
+                ? default_sink_seen_ : default_source_seen_;
+            const auto& default_name = direction == AudioDeviceDirection::OUTPUT
+                ? default_sink_ : default_source_;
+            const auto configured = std::find_if(selected.begin(), selected.end(),
+                [&](const auto& node) { return node.device.id.value() == default_name; });
+            if (configured != selected.end()) {
+                configured->device.is_default = true;
+            } else if (!default_seen) {
+                // Only invent a priority-based default when the session manager
+                // exposed no default metadata at all. A configured default that
+                // points at a missing node is an honest "no default" state.
+                best->device.is_default = true;
+            }
         }
         std::vector<AudioDevice> result;
         result.reserve(selected.size());
@@ -103,13 +121,57 @@ public:
     bool permission_denied() const noexcept { return permission_denied_; }
 
 private:
+    static void on_timeout(void* data, uint64_t)
+    {
+        auto& self = *static_cast<Query*>(data);
+        self.failed_ = true;
+        pw_main_loop_quit(self.loop_);
+    }
+
     static void on_done(void* data, uint32_t id, int seq)
     {
         auto& self = *static_cast<Query*>(data);
         if (id == PW_ID_CORE && seq == self.sync_seq_) {
+            // The metadata binding is made while processing registry globals.
+            // Wait for its initial properties as well as the registry snapshot.
+            if (self.metadata_ != nullptr && !self.metadata_synced_) {
+                self.metadata_synced_ = true;
+                self.sync_seq_ = pw_core_sync(self.core_, PW_ID_CORE, 0);
+                if (self.sync_seq_ >= 0) return;
+                self.failed_ = true;
+            }
             self.done_ = true;
             pw_main_loop_quit(self.loop_);
         }
+    }
+
+    static int on_metadata(void* data, uint32_t subject, const char* key,
+        const char*, const char* value)
+    {
+        auto& self = *static_cast<Query*>(data);
+        if (subject != 0 || key == nullptr) return 0;
+        const std::string_view name(key);
+        if (name != "default.audio.sink" && name != "default.audio.source") return 0;
+        try {
+            const bool sink = name == "default.audio.sink";
+            (sink ? self.default_sink_seen_ : self.default_source_seen_) = true;
+            auto& target = sink ? self.default_sink_ : self.default_source_;
+            target.clear();
+            if (value != nullptr) {
+                spa_json object;
+                const char* token = nullptr;
+                if (spa_json_begin_object(&object, value, std::char_traits<char>::length(value)) > 0) {
+                    const int length = spa_json_object_find(&object, "name", &token);
+                    if (length > 0) {
+                        char decoded[4096];
+                        if (spa_json_parse_stringn(token, length, decoded, sizeof(decoded)) >= 0) target = decoded;
+                    }
+                }
+            }
+        } catch (...) {
+            self.failed_ = true;
+        }
+        return 0;
     }
 
     static void on_error(void* data, uint32_t id, int, int, const char*)
@@ -121,11 +183,27 @@ private:
         }
     }
 
-    static void on_global(void* data, uint32_t, uint32_t, const char* type,
-        uint32_t, const spa_dict* props)
+    static void on_global(void* data, uint32_t id, uint32_t, const char* type,
+        uint32_t version, const spa_dict* props)
     {
         auto& self = *static_cast<Query*>(data);
-        if (type == nullptr || props == nullptr || std::string_view(type) != PW_TYPE_INTERFACE_Node) {
+        if (type == nullptr || props == nullptr) return;
+        if (std::string_view(type) == PW_TYPE_INTERFACE_Metadata) {
+            const char* name = spa_dict_lookup(props, PW_KEY_METADATA_NAME);
+            if (self.metadata_ == nullptr && name != nullptr && std::string_view(name) == "default") {
+                self.metadata_ = static_cast<pw_metadata*>(pw_registry_bind(self.registry_, id,
+                    PW_TYPE_INTERFACE_Metadata, std::min(version, uint32_t{PW_VERSION_METADATA}), 0));
+                static const pw_metadata_events events { .version = PW_VERSION_METADATA_EVENTS, .property = on_metadata };
+                if (self.metadata_ == nullptr
+                    || pw_metadata_add_listener(self.metadata_, &self.metadata_hook_, &events, &self) < 0) {
+                    self.failed_ = true;
+                } else {
+                    self.metadata_hook_added_ = true;
+                }
+            }
+            return;
+        }
+        if (std::string_view(type) != PW_TYPE_INTERFACE_Node) {
             return;
         }
         try {
@@ -162,17 +240,26 @@ private:
     }
 
     pw_main_loop* loop_ = nullptr;
+    spa_source* timer_ = nullptr;
     pw_context* context_ = nullptr;
     pw_core* core_ = nullptr;
     pw_registry* registry_ = nullptr;
+    pw_metadata* metadata_ = nullptr;
     spa_hook core_hook_ {};
     spa_hook registry_hook_ {};
+    spa_hook metadata_hook_ {};
     bool core_hook_added_ = false;
     bool registry_hook_added_ = false;
+    bool metadata_hook_added_ = false;
+    bool metadata_synced_ = false;
     bool done_ = false;
     bool failed_ = false;
     bool permission_denied_ = false;
     int sync_seq_ = -1;
+    std::string default_sink_;
+    std::string default_source_;
+    bool default_sink_seen_ = false;
+    bool default_source_seen_ = false;
     std::vector<NodeRecord> nodes_;
 };
 

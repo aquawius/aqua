@@ -25,7 +25,7 @@ std::unique_ptr<AudioDeviceManager> create_device_manager()
     return std::make_unique<pipewire::PipeWireAudioDeviceManager>();
 #else
     log_debug("event=device.backend_unavailable");
-    // Linux（PipeWire/ALSA）与 macOS（CoreAudio）后端尚未实现。
+    // 其他平台后端尚未实现。
     return nullptr;
 #endif
 }

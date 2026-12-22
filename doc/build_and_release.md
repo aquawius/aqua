@@ -5,8 +5,8 @@
 `aqua_app/aqua_android/build_android.ps1` 与 `.github/workflows/`；本文解释它们，不另造一套参数。若与代码、CMake 或 CI
 冲突，一律以后者为准。
 
-平台边界先说清： **实际音频后端只有 Windows/WASAPI（采集 + 播放）和 Android/AAudio（仅播放）**。 Linux/macOS 的 preset
-是工程骨架，能配置/编译，但没有音频后端；Android 没有采集后端。
+Windows 使用 WASAPI，Linux 使用 PipeWire，均支持采集和播放。Android 使用 AAudio，仅支持播放。
+macOS preset 暂无音频后端。Linux 环境和发布说明见 [linux.md](linux.md)。
 
 ## 1. 工具链与前置环境
 
@@ -82,8 +82,8 @@ key，Android 交叉编译还会复用 Windows host 依赖缓存。这些是 CI 
 |-------------------------|------------------------------|-----------------|------------------------------------------------------------------------------------------------|
 | `windows-x64-debug`     | Visual Studio 18 2026（x64） | `x64-windows`   | Debug；三个调试日志宏 ON；`AQUA_BUILD_C_API=ON`                                                |
 | `windows-x64-release`   | Visual Studio 18 2026（x64） | `x64-windows`   | Release；三个调试日志宏 OFF；`AQUA_BUILD_C_API=ON`                                             |
-| `linux-x64-debug`       | Ninja Multi-Config           | `x64-linux`     | Debug；无音频后端；C API 默认 OFF                                                              |
-| `linux-x64-release`     | Ninja Multi-Config           | `x64-linux`     | Release；无音频后端；C API 默认 OFF                                                            |
+| `linux-x64-debug`       | Ninja Multi-Config           | `x64-linux`     | Debug；PipeWire；C API 默认 OFF                                                              |
+| `linux-x64-release`     | Ninja Multi-Config           | `x64-linux`     | Release；PipeWire；C API 默认 OFF                                                              |
 | `macos-arm64-debug`     | Ninja Multi-Config           | `arm64-osx`     | Debug；无音频后端；C API 默认 OFF                                                              |
 | `macos-arm64-release`   | Ninja Multi-Config           | `arm64-osx`     | Release；无音频后端；C API 默认 OFF                                                            |
 | `android-arm64-debug`   | Ninja                        | `arm64-android` | `arm64-v8a` / `android-28` / `c++_shared`；tests/apps OFF；C API ON；feature 置空；调试日志 ON |
@@ -209,8 +209,8 @@ core；只有 Android/JNI 使用 `aqua_capi`。测试目标清单见
 `AQUA_BUILD_APPS=ON` 当前需要两端 core 同时开启，因为 `aqua_app` 无条件创建两个 CLI 目标，开启测试时测试也链接两端 core。根
 `CMakeLists.txt` 对不满足的组合直接报 `FATAL_ERROR`；默认选项与 Android preset 均满足上述约束。
 
-平台后端按条件编入：WASAPI 仅 Windows，AAudio 仅 Android。Linux/macOS 可以 configure/build，但 `create_capture()` /
-`create_playback()` 返回 `nullptr`：设备列表为空，无法建立可播放会话。
+平台后端按条件编入。Windows 使用 WASAPI，Linux 使用 PipeWire，Android 使用 AAudio 播放。
+macOS 暂无后端，设备列表为空，无法建立音频会话。
 
 ### 4.4 产物落在哪里
 
@@ -227,11 +227,11 @@ core；只有 Android/JNI 使用 `aqua_capi`。测试目标清单见
   `app/src/{debug,release}/jniLibs/arm64-v8a/`；`libc++_shared.so` 放在
   `app/src/main/jniLibs/arm64-v8a/`。
 - **APK**：`aqua_app/aqua_android/app/build/outputs/apk/{debug,release}/app-*.apk`。
-- **CI 运行时 artifact**：Windows 的四个 exe + 运行时 DLL（Debug 另附指定 PDB），保留 7 天； Android 的 debug APK 与 release
+- **CI 运行时 artifact**：Linux 的四个程序，Windows 的四个 exe + 运行时 DLL（Debug 另附指定 PDB），保留 7 天； Android 的 debug APK 与 release
   APK（CI checkout 没有签名材料，release 产物是 debug-signed）。
-- **Release 附件**：Windows 包 `aqua-<version>-windows-x64.zip`（四个 exe、运行时 DLL、
-  LICENSE、README.md、README_zh.md）；Android 正式包 `aqua-<version>-android-arm64.apk`；各平台独立校验文件
-  `SHA256SUMS-windows-x64`、`SHA256SUMS-android-arm64`。
+- **Release 附件**：Windows 包 `aqua-<version>-windows-x64.zip`，Linux 包 `aqua-<version>-linux-x64.tar.gz`，
+  Android 正式包 `aqua-<version>-android-arm64.apk`。Linux 包含四个程序、许可证和 ABI 信息，构建与兼容性见
+  [linux.md](linux.md)。各平台提供独立的 `SHA256SUMS-*` 校验文件。
 - **受限 Android 调试产物**：R8 mapping 位于
   `aqua_app/aqua_android/app/build/outputs/mapping/release/mapping.txt`；未 strip 的 native 符号位于
   `cmake_build/android-arm64-release/bin/libaqua.so`。Release workflow 将两者作为独立 debug-symbols Actions artifact
@@ -369,13 +369,13 @@ Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上�
 
 ### 7.1 CI（`.github/workflows/ci.yml`）
 
-- 触发方式： **手动 `workflow_dispatch`**，输入 `target` 为 `windows` / `android` / `all`。不随 push/PR 自动运行。
+- 触发方式：**手动 `workflow_dispatch`**，输入 `target` 为 `windows` / `linux` / `android` / `all`。不随 push/PR 自动运行。
 - Windows job（`windows-2025-vs2026`）：Debug 与 Release 各 configure → build → `ctest`； vcpkg host 依赖只装一次，第二个配置复用缓存。产物是运行时
   artifact（默认保留 7 天），不是 GitHub Release。
 - Android job：构建两种配置的 native 库（`build_android.ps1 -CleanVcpkg`），再
   `assembleDebug` / `assembleRelease`；CI checkout 没有 keystore，release APK 是 debug-signed。产物为两个 APK artifact（7
   天）。
-- **CI 只跑 Windows 与 Android。** 没有 Linux/macOS job；Android job 不跑 ctest。
+- Linux job 在 Ubuntu 24.04 构建 Debug 和 Release 并上传产品二进制，尚未运行 ctest。Android job 不跑 ctest。
 - Windows preset 为运行时产物设置配置专用目录，CI 与本地都输出到对应构建树的 `bin/`；CI 另用
   `-DVCPKG_APPLOCAL_DEPS=ON` 将运行时依赖 DLL 放在 exe 旁边。
 - CI 的 `cmake --build --preset ... --parallel` 与 `ctest --preset ...` 和本地 preset 命令一致；差异只在生成器版本、缓存与输出目录覆盖。
@@ -397,11 +397,11 @@ Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上�
   Android SDK build-tools 的 `apksigner verify --print-certs`
   校验证书，缺失证书摘要或与 secret 不匹配也直接失败；公开产物为
   `aqua-<version>-android-arm64.apk`。
-- Windows 与 Android 在各自 artifact 中生成 SHA-256 校验文件，文件名分别为
-  `SHA256SUMS-windows-x64`、`SHA256SUMS-android-arm64`，内容使用 `sha256  文件名` 格式。
+- Linux job 在 Ubuntu 24.04 构建 x64 包，检查 CLI 版本和动态库依赖。该发布任务尚待云端运行验证。
+- 各平台在各自 artifact 中生成 `SHA256SUMS-*` 校验文件，内容使用 `sha256  文件名` 格式。
 - R8 `mapping.txt` 与未 strip `libaqua.so` 仅上传到受限 debug-symbols Actions artifact，路径见 §4.4；找不到即失败，不进入公开
   Release。
-- `publish` job 只显式下载两个平台的公开 artifact（不会下载 debug-symbols），使用当前
+- `publish` job 只显式下载三个平台的公开 artifact（不会下载 debug-symbols），使用当前
   `actions/attest-build-provenance` 对 ZIP、APK 与两份校验文件生成 build provenance attestation，再创建 GitHub Release
   并自动生成 release notes。
 - **checkout 的是 `github.sha`，不是 tag 对象**：tag push 时它就是 tag 指向的 commit；手动 dispatch 时它是所选分支/提交的
@@ -472,7 +472,7 @@ Android release APK，然后创建 GitHub Release。
    都应按全量重建处理；不要在两轮里分别改这两件事，也不要只重建一个配置。
 4. **Debug 的三个日志宏会破坏 RT 契约或增加每包开销。** 它们只能在 Debug preset 中用于短时复现；Release preset 全部关闭。不要用
    Debug 的 RT 日志跑性能基线。
-5. **Linux/macOS 只是构建骨架。** 没有采集/播放后端，CLI/GUI 可构建但设备为空；不要把它写成“支持 Linux/macOS 音频”。
+5. **macOS 只是构建骨架。** 没有采集/播放后端，CLI/GUI 可构建但设备为空。Linux 使用 PipeWire，见 [linux.md](linux.md)。
 6. **Android 构建脚本是 Windows 宿主脚本。** NDK strip 路径按 `windows-x86_64` 定位；
    `ANDROID_NDK_HOME` 未传播到子进程时会直接失败。`-Skip*` 不会清理旧 jniLibs，JNI 变更后必须两个 flavor 都重建。
 7. **本地 release APK 可能明确使用 debug 签名。** 没有 `keystore.properties`/keystore 时本地构建仍成功，但产物只适合内测；普通
@@ -480,7 +480,7 @@ Android release APK，然后创建 GitHub Release。
    SHA-256；缺失、格式错误或证书不匹配即失败，不发布 debug 签名回退资产。
 8. **Android 没有自动化测试入口。** preset 关闭 tests，也没有 test preset；host 的 C API 测试不执行 Android 运行时/JNI。不要把“APK
    构建成功”当成“Android 行为已测试”。
-9. **CI 覆盖不是全平台。** 只有 Windows 与 Android job；Linux/macOS 配置、Android 测试、 GUI 交互都没有 CI 覆盖。
+9. **CI 覆盖不是全平台。** Linux 仅构建，macOS 配置、Android 运行时测试和 GUI 交互尚无 CI 覆盖。
 10. **重复的旧说明可能滞后。** 根 README 的版本徽章等展示值不在构建链里，可能落后于
     `CMakeLists.txt`；版本以代码与 §5.1 的 tag 口径为准，不以文案/徽章为准。
 
