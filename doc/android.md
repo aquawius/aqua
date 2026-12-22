@@ -353,7 +353,7 @@ cd aqua_app/aqua_android
 ./gradlew assembleRelease
 ```
 
-- `minSdk = 28`，`compileSdk` / `targetSdk = 37`。
+- `minSdk = 28`，`compileSdk` 为 API 37.2（`minorApiLevel = 2`），`buildToolsVersion = "37.0.0"`，`targetSdk = 37`。
 - `versionName` / `versionCode` 从根 `CMakeLists.txt` 的 `AQUA_VERSION` 派生；
   `versionCode = major×1_000_000 + minor×1_000 + patch`。Gradle 没有第二个版本源。
 - 本地 release 从 `aqua_app/aqua_android/keystore.properties` 读取签名材料（文件与 keystore 均不入 git）；文件缺失时明确回退

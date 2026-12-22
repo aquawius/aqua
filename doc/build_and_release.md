@@ -18,7 +18,7 @@ macOS preset 暂无音频后端。Linux 环境和发布说明见 [linux.md](linu
 | Ninja   | 仅 Ninja preset 需要    | Linux/macOS/Android preset 使用；CI 钉 1.13.2                                                                       |
 | vcpkg   | manifest 模式           | 必须能经 `VCPKG_ROOT` 找到 `scripts/buildsystems/vcpkg.cmake`                                                       |
 | Git     | 可选                    | configure 时探测短哈希；找不到或非 git 检出时回退 `unknown`                                                         |
-| Android | JDK + Android SDK + NDK | `ANDROID_NDK_HOME` 必须由调用方设置；Gradle 打包需要 `ANDROID_HOME` 或 `local.properties` 的 `sdk.dir`，SDK 需满足 app 的 `compileSdk 37`；CI 用 JDK 25；NDK 版本不在脚本/预设里硬编码 |
+| Android | JDK + Android SDK + NDK | `ANDROID_NDK_HOME` 必须由调用方设置；Gradle 打包需要 `ANDROID_HOME` 或 `local.properties` 的 `sdk.dir`，SDK 需满足 app 的 `compileSdk 37.2`（`minorApiLevel=2`）与 `build-tools 37.0.0`；CI 用 JDK 25；NDK 版本不在脚本/预设里硬编码 |
 
 本地环境变量示例（值按本机填写）：
 
@@ -339,7 +339,8 @@ cmake --build <build-dir> --target aqua_capi
 Android preset 的关键值：`arm64-v8a`、`android-28`、`c++_shared`、Ninja、
 `arm64-android` triplet、`AQUA_BUILD_TEST=OFF`、`AQUA_BUILD_APPS=OFF`、
 `AQUA_BUILD_C_API=ON`、`VCPKG_MANIFEST_FEATURES=""`。ABI 只有 arm64-v8a；minSdk 由 app 的
-`build.gradle.kts` 固定为 28，compileSdk/targetSdk 为 37。
+`build.gradle.kts` 固定为 28，compileSdk 为 API 37.2（`compileSdk { version = release(37) { minorApiLevel = 2 } }`），
+`buildToolsVersion = "37.0.0"`，targetSdk 为 37。
 
 脚本的 strip 路径按宿主 NDK prebuilt 目录解析：PowerShell 脚本使用 `windows-x86_64`，shell 脚本自动探测
 `linux-x86_64` / `darwin-x86_64` / `darwin-arm64`（可用 `ANDROID_NDK_HOST_TAG` 覆盖）。两个脚本都会先校验 NDK 工具链与
