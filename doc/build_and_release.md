@@ -2,7 +2,7 @@
 
 本文描述当前仓库真实的构建、打包与发版方式。权威来源是 `CMakeLists.txt`、
 `CMakePresets.json`、`vcpkg.json`、`aqua_core/CMakeLists.txt`、`aqua_app/CMakeLists.txt`、
-`aqua_app/aqua_android/build_android.ps1` 与 `.github/workflows/`；本文解释它们，不另造一套参数。若与代码、CMake 或 CI
+`aqua_app/aqua_android/build_android.ps1`、`aqua_app/aqua_android/build_android.sh` 与 `.github/workflows/`；本文解释它们，不另造一套参数。若与代码、CMake 或 CI
 冲突，一律以后者为准。
 
 Windows 使用 WASAPI，Linux 使用 PipeWire，均支持采集和播放。Android 使用 AAudio，仅支持播放。
@@ -18,13 +18,20 @@ macOS preset 暂无音频后端。Linux 环境和发布说明见 [linux.md](linu
 | Ninja   | 仅 Ninja preset 需要    | Linux/macOS/Android preset 使用；CI 钉 1.13.2                                                                       |
 | vcpkg   | manifest 模式           | 必须能经 `VCPKG_ROOT` 找到 `scripts/buildsystems/vcpkg.cmake`                                                       |
 | Git     | 可选                    | configure 时探测短哈希；找不到或非 git 检出时回退 `unknown`                                                         |
-| Android | JDK + Android SDK + NDK | `ANDROID_NDK_HOME` 必须由调用方设置；SDK 需满足 app 的 `compileSdk 37`；CI 用 JDK 25；NDK 版本不在脚本/预设里硬编码 |
+| Android | JDK + Android SDK + NDK | `ANDROID_NDK_HOME` 必须由调用方设置；Gradle 打包需要 `ANDROID_HOME` 或 `local.properties` 的 `sdk.dir`，SDK 需满足 app 的 `compileSdk 37`；CI 用 JDK 25；NDK 版本不在脚本/预设里硬编码 |
 
 本地环境变量示例（值按本机填写）：
 
 ```powershell
 $env:VCPKG_ROOT = "<vcpkg-root>"
 $env:ANDROID_NDK_HOME = "<ndk-root>"
+$env:ANDROID_HOME = "<android-sdk-root>"
+```
+
+```sh
+export VCPKG_ROOT=/实际路径/vcpkg
+export ANDROID_NDK_HOME=/实际路径/android-ndk
+export ANDROID_HOME=/实际路径/android-sdk
 ```
 
 `VCPKG_ROOT` 必须指向已完成 bootstrap 的 vcpkg 检出。manifest 模式下依赖按
@@ -133,7 +140,13 @@ ctest --test-dir cmake_build/windows-x64-debug --build-config Debug --output-on-
 Android 不走通用 preset 命令行，而是由脚本先构建 `aqua_capi`：
 
 ```powershell
+# Windows
 powershell -ExecutionPolicy Bypass -File aqua_app/aqua_android/build_android.ps1
+```
+
+```sh
+# Linux / macOS
+bash aqua_app/aqua_android/build_android.sh
 ```
 
 脚本内部仍然调用 `cmake --preset android-arm64-debug` / `android-arm64-release`，再
@@ -159,7 +172,7 @@ aqua/
 │   ├── gui/                    # aqua_client_gui / aqua_server_gui（Dear ImGui + SDL3）
 │   ├── tests/                  # CLI 与 Core 的契约测试
 │   ├── tools/udp_impair/       # host-only UDP 损伤代理（不是产品数据路径）
-│   └── aqua_android/           # Gradle 工程 + build_android.ps1
+│   └── aqua_android/           # Gradle 工程 + build_android.ps1 / build_android.sh
 ├── .github/workflows/          # CI / Release
 └── cmake_build/                # 生成物（不提交）
 ```
@@ -218,10 +231,9 @@ macOS 暂无后端，设备列表为空，无法建立音频会话。
 - **`aqua_capi`**：Windows Debug/Release preset 都输出到
   `cmake_build/<preset>/bin/aqua.dll`（C API 测试 exe 也在同一目录）；Android/Ninja 单配置生成器输出到
   `cmake_build/<preset>/bin/libaqua.so`。
-- **CLI / GUI 与测试 exe**：Windows Debug/Release preset 分别把运行时产物统一输出到
-  `cmake_build/windows-x64-{debug,release}/bin/`，不会再追加 `Debug` / `Release` 子目录。
-  `.obj`、静态库等中间产物仍留在原构建目录结构中。
-- **测试可执行**：Windows Debug/Release preset 与产品 exe 一样统一输出到对应构建树的 `bin/`；
+- **CLI / GUI 与测试 exe**：Windows / Linux 的 Debug/Release preset 都分别把运行时产物统一输出到
+  `cmake_build/<preset>/bin/`，不会再追加 `Debug` / `Release` 子目录。 `.obj`、静态库等中间产物仍留在原构建目录结构中。
+- **测试可执行**：Windows / Linux preset 与产品 exe 一样统一输出到对应构建树的 `bin/`；
   未设置运行时输出目录的其他构建仍由生成器决定位置。测试不进入发布包。
 - **Android native**：`cmake_build/android-arm64-{debug,release}/bin/libaqua.so`，脚本随后拷到
   `app/src/{debug,release}/jniLibs/arm64-v8a/`；`libc++_shared.so` 放在
@@ -295,18 +307,23 @@ Gradle 打包。**
 
 ### 6.1 native 库
 
-前置：`ANDROID_NDK_HOME` 已设置、`VCPKG_ROOT` 可用；在仓库根执行：
+前置：`ANDROID_NDK_HOME` 已设置、`VCPKG_ROOT` 可用、`cmake` / `ninja` 在 PATH 中；在仓库根执行：
 
 ```powershell
+# Windows
 powershell -ExecutionPolicy Bypass -File aqua_app/aqua_android/build_android.ps1
+```
+
+```sh
+# Linux（macOS 使用同一脚本，按 NDK prebuilt 目录自动选择 host）
+bash aqua_app/aqua_android/build_android.sh
 ```
 
 参数：
 
 ```text
--SkipDebug      只更新 release 库
--SkipRelease    只更新 debug 库
--CleanVcpkg     让 vcpkg 每装完一个 port 就删 buildtrees（CI 冷编译控制磁盘）
+Windows: -SkipDebug / -SkipRelease / -CleanVcpkg
+Linux:   --skip-debug / --skip-release / --clean-vcpkg
 ```
 
 脚本流程：
@@ -324,8 +341,9 @@ Android preset 的关键值：`arm64-v8a`、`android-28`、`c++_shared`、Ninja�
 `AQUA_BUILD_C_API=ON`、`VCPKG_MANIFEST_FEATURES=""`。ABI 只有 arm64-v8a；minSdk 由 app 的
 `build.gradle.kts` 固定为 28，compileSdk/targetSdk 为 37。
 
-脚本的 strip 路径按 **Windows 宿主** 的 NDK 目录布局硬编码为 `windows-x86_64`；脚本本身是 PowerShell。Linux/macOS
-主机不在当前脚本的支持范围内，不要假设同一路径可用。
+脚本的 strip 路径按宿主 NDK prebuilt 目录解析：PowerShell 脚本使用 `windows-x86_64`，shell 脚本自动探测
+`linux-x86_64` / `darwin-x86_64` / `darwin-arm64`（可用 `ANDROID_NDK_HOST_TAG` 覆盖）。两个脚本都会先校验 NDK 工具链与
+vcpkg 路径，再 configure/build `aqua_capi`。
 
 `-SkipDebug` / `-SkipRelease` 只影响本次是否重写对应 jniLibs， **不会删除旧 `.so`**。改过 JNI 接口后如果只重建一个
 flavor，另一个 flavor 会带着旧符号打包，真机第一次调用新方法就是
@@ -339,6 +357,13 @@ cd aqua_app/aqua_android
 .\gradlew.bat assembleRelease
 ```
 
+```sh
+# Linux/macOS（需 JAVA_HOME/JDK 与 Android SDK；ANDROID_HOME 或 local.properties）
+cd aqua_app/aqua_android
+./gradlew testDebugUnitTest assembleDebug
+./gradlew assembleRelease
+```
+
 - `jniLibs` 由 AGP 按 buildType 合并 sourceSet：debug/release 各取自己的 `libaqua.so`，
   `libc++_shared.so` 放 `main` 共享。
 - 本地 release 从 `aqua_app/aqua_android/keystore.properties` 读取签名材料（该文件与 keystore 均不入 git）；文件缺失时明确回退
@@ -346,7 +371,7 @@ cd aqua_app/aqua_android
 - release 开启 R8（`isMinifyEnabled` + `isShrinkResources`），`proguard-rules.pro` 保留
   `AquaNative` 全名查找；JNI 动态注册依赖该 keep 规则。
 - `versionName` / `versionCode` 由根 `CMakeLists.txt` 的版本字面量派生（见 §5）。
-- 修改 C++ 后必须重跑 `build_android.ps1` 再打包；Gradle 不会自动重建 native 库。
+- 修改 C++ 后必须重跑 `build_android.ps1` / `build_android.sh` 再打包；Gradle 不会自动重建 native 库。
 - 安装/验证：
 
   ```powershell
@@ -458,8 +483,8 @@ Android release APK，然后创建 GitHub Release。
 |-----------------------------------------------|-----------------------------------------------------------------------------|-------------------------------------------------------------------|
 | `permission denied` / 链接报文件占用          | 是否有 IDE、测试进程或 Aqua exe 还在运行                                    | 停掉占用进程后重新 configure/build；不要删除 build 目录一半再续建 |
 | CMake 找不到 vcpkg                            | `$env:VCPKG_ROOT`；`<vcpkg-root>/scripts/buildsystems/vcpkg.cmake` 是否存在 | 设置正确的 `VCPKG_ROOT`，必要时 bootstrap vcpkg 后重新 configure  |
-| Android：`ANDROID_NDK_HOME is not set`        | 调用方 shell 的变量；CI/自动化子进程是否传播                                | 在调用方显式设置后再运行 `build_android.ps1`                      |
-| Android：装机后 JNI 签名不匹配/闪退           | 是否改过 C++/JNI 却只重跑了 Gradle                                          | 重跑 `build_android.ps1` 再打包；JNI 变更要两个 flavor 都重建     |
+| Android：`ANDROID_NDK_HOME is not set`        | 调用方 shell 的变量；CI/自动化子进程是否传播                                | 在调用方显式设置后再运行对应构建脚本                              |
+| Android：装机后 JNI 签名不匹配/闪退           | 是否改过 C++/JNI 却只重跑了 Gradle                                          | 重跑对应构建脚本再打包；JNI 变更要两个 flavor 都重建              |
 | Android：`INSTALL_FAILED_UPDATE_INCOMPATIBLE` | 设备上的包与当前 APK 签名是否一致（debug ↔ release）                        | 卸载旧包再安装；切换签名会清掉应用数据                            |
 | Android：release 打包缺库/R8 报错             | `libaqua.so` 是否在对应 jniLibs；`proguard-rules.pro` 是否保留 JNI 类       | 重跑 native 构建，检查 buildType 合并结果与 keep 规则             |
 | Release DLL 缺失                              | 是否启用了 `VCPKG_APPLOCAL_DEPS=ON`（CI/Release 默认）                      | 在 exe 同目录补齐 app-local DLL，或按 CI 的 configure 参数重建    |

@@ -151,6 +151,13 @@ cd aqua_app/aqua_android
 .\gradlew.bat assembleDebug    # or assembleRelease
 ```
 
+```sh
+# Linux/macOS equivalent (JDK + Android SDK/NDK + vcpkg required)
+bash aqua_app/aqua_android/build_android.sh
+cd aqua_app/aqua_android
+./gradlew testDebugUnitTest assembleDebug    # or assembleRelease
+```
+
 The APK lands in `aqua_app/aqua_android/app/build/outputs/apk/`. Local release signing is read from
 `keystore.properties` (not committed); without it, a local `assembleRelease` is explicitly debug-signed and is not a
 formal release asset. The tag-triggered Release workflow requires all Android signing secrets and does not publish a

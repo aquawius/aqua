@@ -28,6 +28,19 @@ $ErrorActionPreference = "Stop"
 $root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)   # D:\coding\aqua
 $appDir = $PSScriptRoot   # aqua_app\aqua_android
 
+if ([string]::IsNullOrWhiteSpace($env:ANDROID_NDK_HOME))
+{
+    throw "ANDROID_NDK_HOME is not set"
+}
+if ([string]::IsNullOrWhiteSpace($env:VCPKG_ROOT))
+{
+    throw "VCPKG_ROOT is not set"
+}
+if ($SkipDebug -and $SkipRelease)
+{
+    throw "nothing to build: -SkipDebug and -SkipRelease are both set"
+}
+
 function Build-Native([string]$Preset)
 {
     # 原生命令的退出码不会触发 $ErrorActionPreference='Stop'，必须显式检查，
@@ -37,10 +50,19 @@ function Build-Native([string]$Preset)
     {
         $configureArgs += '-DVCPKG_INSTALL_OPTIONS=--clean-after-build'
     }
-    cmake @configureArgs
-    if ($LASTEXITCODE -ne 0)
+    Push-Location $root
+    try
     {
-        throw "cmake configure failed for preset '$Preset' (exit $LASTEXITCODE)"
+        cmake @configureArgs
+        $configureExit = $LASTEXITCODE
+    }
+    finally
+    {
+        Pop-Location
+    }
+    if ($configureExit -ne 0)
+    {
+        throw "cmake configure failed for preset '$Preset' (exit $configureExit)"
     }
     cmake --build "$root/cmake_build/$Preset" --target aqua_capi
     if ($LASTEXITCODE -ne 0)

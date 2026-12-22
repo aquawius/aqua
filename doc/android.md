@@ -215,7 +215,7 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
   `nativeGetPlayoutDiag` / `nativeGetLedgerDiag`，返回值首元素是字段数。
 - release 开启 R8；`proguard-rules.pro` 保留 `AquaNative` 全名查找。JNI 方法签名或类名改动必须同时改 C++ 注册表、Kotlin
   声明与 keep 规则。
-- 改过 C++/JNI 后必须重跑 `build_android.ps1` 再打包；Gradle 不会自动重建 native 库。两个 flavor 都要重建（各自带自己的
+- 改过 C++/JNI 后必须重跑 `build_android.ps1`（Windows）或 `build_android.sh`（Linux/macOS）再打包；Gradle 不会自动重建 native 库。两个 flavor 都要重建（各自带自己的
   `.so`）。
 
 ## 5. App 行为
@@ -307,17 +307,23 @@ App 的预设直接给出显式毫秒值（见 §5.1），不依赖 core 的默�
 
 ### 6.1 native 库
 
-前置：`ANDROID_NDK_HOME` 已设置、`VCPKG_ROOT` 可用；在仓库根执行：
+前置：`ANDROID_NDK_HOME` 已设置、`VCPKG_ROOT` 可用、`cmake` / `ninja` 在 PATH 中；在仓库根执行：
 
 ```powershell
+# Windows
 powershell -ExecutionPolicy Bypass -File aqua_app/aqua_android/build_android.ps1
 ```
 
-| 参数           | 作用                                                             |
-|----------------|------------------------------------------------------------------|
-| `-SkipDebug`   | 只更新 release 库；debug jniLibs 保留旧文件（改过 JNI 后危险）。 |
-| `-SkipRelease` | 只更新 debug 库；release jniLibs 保留旧文件（同上）。            |
-| `-CleanVcpkg`  | 每个 port 装完即删 buildtrees（CI 冷编译省磁盘）。               |
+```sh
+# Linux / macOS
+bash aqua_app/aqua_android/build_android.sh
+```
+
+| 参数                                             | 作用                                                             |
+|--------------------------------------------------|------------------------------------------------------------------|
+| `-SkipDebug` / `--skip-debug`                    | 只更新 release 库；debug jniLibs 保留旧文件（改过 JNI 后危险）。 |
+| `-SkipRelease` / `--skip-release`                | 只更新 debug 库；release jniLibs 保留旧文件（同上）。            |
+| `-CleanVcpkg` / `--clean-vcpkg`                  | 每个 port 装完即删 buildtrees（CI 冷编译省磁盘）。               |
 
 脚本流程：`cmake --preset android-arm64-{debug,release}` → `cmake --build <build-dir>
 --target aqua_capi` → `llvm-strip --strip-debug` → 拷贝 `libaqua.so` 到
@@ -327,8 +333,9 @@ powershell -ExecutionPolicy Bypass -File aqua_app/aqua_android/build_android.ps1
 - preset 关键值：`arm64-v8a`、`android-28`、`c++_shared`、Ninja、`arm64-android` triplet、
   `AQUA_BUILD_TEST=OFF`、`AQUA_BUILD_APPS=OFF`、`AQUA_BUILD_C_API=ON`、
   `VCPKG_MANIFEST_FEATURES=""`。
-- NDK 版本不在脚本/preset 里硬编码；由 `ANDROID_NDK_HOME` 决定。strip 路径按 **Windows 宿主**的 NDK 布局定位；Linux/macOS
-  宿主不在当前脚本支持范围。
+- NDK 版本不在脚本/preset 里硬编码；由 `ANDROID_NDK_HOME` 决定。PowerShell 脚本使用 Windows prebuilt
+  `windows-x86_64`；shell 脚本自动探测 `linux-x86_64` / `darwin-x86_64` / `darwin-arm64`
+  （可用 `ANDROID_NDK_HOST_TAG` 覆盖）。
 - 只支持 arm64-v8a；没有 armeabi-v7a/x86_64 APK。
 
 ### 6.2 Gradle / APK
@@ -337,6 +344,13 @@ powershell -ExecutionPolicy Bypass -File aqua_app/aqua_android/build_android.ps1
 cd aqua_app/aqua_android
 .\gradlew.bat assembleDebug
 .\gradlew.bat assembleRelease
+```
+
+```sh
+# Linux/macOS（需要 JDK、Android SDK；ANDROID_HOME 或 local.properties 的 sdk.dir）
+cd aqua_app/aqua_android
+./gradlew testDebugUnitTest assembleDebug
+./gradlew assembleRelease
 ```
 
 - `minSdk = 28`，`compileSdk` / `targetSdk = 37`。

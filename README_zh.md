@@ -139,6 +139,13 @@ cd aqua_app/aqua_android
 .\gradlew.bat assembleDebug    # 或 assembleRelease
 ```
 
+```sh
+# Linux/macOS（需要 JDK、Android SDK/NDK 和 vcpkg）
+bash aqua_app/aqua_android/build_android.sh
+cd aqua_app/aqua_android
+./gradlew testDebugUnitTest assembleDebug    # 或 assembleRelease
+```
+
 APK 产物在 `aqua_app/aqua_android/app/build/outputs/apk/`。本地 Release 签名从
 `keystore.properties` 读取（不入 git）；没有该文件时，本地 `assembleRelease` 明确回退为 debug 签名，不能作为正式发布资产。tag
 触发的 Release workflow 要求完整 Android 签名 secrets，不发布 debug 签名回退产物。Android 当前功能集、构建细节与缺口见
