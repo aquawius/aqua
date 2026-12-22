@@ -247,7 +247,7 @@ jobs:
           dist="aqua-$version-linux-x64"
           mkdir -p "$dist/bin" "$dist/licenses" "$dist/abi" release-assets
           for binary in aqua_server_cli aqua_client_cli aqua_server_gui aqua_client_gui; do
-            src="cmake_build/linux-x64-release/aqua_app/Release/$binary"
+            src="cmake_build/linux-x64-release/bin/$binary"
             case "$binary" in *_cli) "$src" --version ;; esac
             ldd "$src" | tee /tmp/aqua-ldd.txt
             if grep -q 'not found' /tmp/aqua-ldd.txt; then exit 1; fi

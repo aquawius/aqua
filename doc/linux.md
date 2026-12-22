@@ -77,8 +77,9 @@ ctest --preset linux-x64-release
 ctest --preset linux-x64-debug
 ```
 
-当前 Linux preset 使用 Ninja Multi-Config，产品位于各构建树的 `aqua_app/Release/` 或 `aqua_app/Debug/`。
-例如 Release 服务端为 `cmake_build/linux-x64-release/aqua_app/Release/aqua_server_cli`。
+当前 Linux preset 使用 Ninja Multi-Config，产品与测试可执行文件平铺在各自构建树的 `bin/` 下；
+Debug/Release 使用不同构建树，因此不会混用配置。例如 Release 服务端为
+`cmake_build/linux-x64-release/bin/aqua_server_cli`。
 
 ## 运行与排障
 

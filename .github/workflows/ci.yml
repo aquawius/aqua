@@ -89,10 +89,9 @@ jobs:
       - name: Stage product binaries
         run: |
           for config in debug release; do
-            title=${config^}
             mkdir -p "ci-artifacts/linux-x64-$config"
             for binary in aqua_server_cli aqua_client_cli aqua_server_gui aqua_client_gui; do
-              cp "cmake_build/linux-x64-$config/aqua_app/$title/$binary" "ci-artifacts/linux-x64-$config/"
+              cp "cmake_build/linux-x64-$config/bin/$binary" "ci-artifacts/linux-x64-$config/"
             done
           done
 
