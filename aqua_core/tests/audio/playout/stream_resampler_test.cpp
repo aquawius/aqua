@@ -313,7 +313,8 @@ TEST(StreamResamplerTest, S16PathIsSampleExactAtUnity)
     std::vector<std::int16_t> input(static_cast<std::size_t>(kPullFrames + kLookahead) * kChannels);
     for (std::uint32_t i = 0; i < kPullFrames + kLookahead; ++i) {
         input[static_cast<std::size_t>(i) * kChannels] = static_cast<std::int16_t>(i * 7);
-        input[static_cast<std::size_t>(i) * kChannels + 1] = static_cast<std::int16_t>(-i * 7);
+        input[static_cast<std::size_t>(i) * kChannels + 1]
+            = static_cast<std::int16_t>(-static_cast<int>(i * 7));
     }
     resampler.push_s16(input, kPullFrames + kLookahead);
     std::vector<std::int16_t> out(static_cast<std::size_t>(kPullFrames) * kChannels);
@@ -349,21 +350,22 @@ TEST(StreamResamplerTest, FramesNeededAccountsForBufferedRemainder)
 // 单次 pull 的样本正确性证明不了它。
 TEST(StreamResamplerTest, SteadyRatioKeepsBufferBoundedOverTenSeconds)
 {
-    constexpr std::uint32_t kPullFrames = 240; // 5 ms @48k
+    constexpr std::uint32_t kSteadyPullFrames = 240; // 5 ms @48k
     constexpr double kRatio = 1.01; // 比目标快 1%（执行器的典型幅度）
     constexpr int kPulls = 2000; // 2000 × 5 ms = 10 s
-    constexpr std::uint32_t kBound = 8 * kPullFrames;
+    constexpr std::uint32_t kBound = 8 * kSteadyPullFrames;
 
     StreamResampler resampler;
     resampler.reset(1);
     std::vector<float> in(64 * 1024, 0.25F);
-    std::vector<float> out(kPullFrames, 0.0F);
+    std::vector<float> out(kSteadyPullFrames, 0.0F);
 
     for (int i = 0; i < kPulls; ++i) {
-        const auto need = resampler.frames_needed(kPullFrames, kRatio);
+        const auto need = resampler.frames_needed(kSteadyPullFrames, kRatio);
         ASSERT_LE(need, in.size()) << "frames_needed 超出测试缓冲";
         resampler.push_f32(std::span<float>(in.data(), need), need);
-        resampler.pull_f32(std::span<float>(out.data(), kPullFrames), kPullFrames, kRatio);
+        resampler.pull_f32(
+            std::span<float>(out.data(), kSteadyPullFrames), kSteadyPullFrames, kRatio);
         ASSERT_LE(resampler.buffered_frames(), kBound)
             << "第 " << i << " 次 pull 后缓冲已累积到 " << resampler.buffered_frames()
             << " 帧：说明 push 量长期大于消耗量";

@@ -169,7 +169,7 @@ Outcome run_restart(double pause_ms, bool rate_control, bool opus)
 
     out.restart_reanchors = controller.stream_restart_reanchor_count();
     out.network_reanchors = controller.reanchor_count();
-    out.final_epoch = controller.epoch();
+    out.final_epoch = static_cast<std::uint32_t>(controller.epoch());
     return out;
 }
 
