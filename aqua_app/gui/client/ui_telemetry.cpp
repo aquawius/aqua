@@ -159,13 +159,6 @@ void section_rule(float pad)
     ImGui::Dummy(ImVec2(w, rule_item_height(pad)));
 }
 
-void dashed_hline(ImDrawList* dl, ImVec2 a, ImVec2 b, ImU32 col, float dash, float gap)
-{
-    for (float x = a.x; x < b.x; x += dash + gap) {
-        dl->AddLine(ImVec2(x, a.y), ImVec2(std::min(x + dash, b.x), a.y), col, 1.0f);
-    }
-}
-
 void begin_card(ImVec2 p0, ImVec2 p1, float rounding)
 {
     ImDrawList* dl = ImGui::GetWindowDrawList();

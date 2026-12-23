@@ -17,7 +17,6 @@
 
 using aqua::audio::AudioEncoding;
 using aqua::audio::AudioError;
-using aqua::audio::AudioFormat;
 using aqua::audio::PlayoutController;
 using aqua::audio::PlayoutPolicyConfig;
 using aqua::audio::PlayoutReanchorReason;
@@ -28,11 +27,6 @@ namespace {
 
 constexpr std::uint32_t kFrameBytes = 4; // PCM_F32LE 单声道
 constexpr std::uint32_t kFrameCount = 8;
-
-AudioFormat make_format()
-{
-    return AudioFormat { AudioEncoding::PCM_F32LE, 1, 48000 };
-}
 
 // 每帧用 (seq+1) 填充：既能把"真实数据"与静音区分开，也能定位是哪一包串了。
 std::vector<std::byte> payload_for(std::uint64_t seq)
@@ -636,7 +630,7 @@ TEST(PlayoutControllerTest, SourceSilenceDoesNotTriggerDeficit)
     std::vector<std::byte> out(static_cast<std::size_t>(F) * FB);
     std::uint64_t now = 1'000'000'000ull;
     for (std::uint16_t s = 0; s <= 10; ++s) {
-        c->push(s, static_cast<std::uint32_t>(s) * F, 0x1u,
+        (void)c->push(s, static_cast<std::uint32_t>(s) * F, 0x1u,
             aqua::net::kRtpPayloadTypePcm, payload(s), now);
         now += 2'000'000ull;
     }
@@ -1076,7 +1070,7 @@ TEST(PlayoutControllerTest, BackwardReanchorNotSuppressedWhenNoContentBehindPlay
     // 推超过容量（55）的流，使低位槽被模复用回收——消费后 store 后方真正空
     // （first_available=nullopt），复现实机"跑了很久"的几何，而非短测试的陈旧 Ready。
     for (std::uint64_t s = 0; s <= 70; ++s) {
-        c->push(static_cast<std::uint16_t>(s), static_cast<std::uint32_t>(s) * F, 0x1u,
+        (void)c->push(static_cast<std::uint16_t>(s), static_cast<std::uint32_t>(s) * F, 0x1u,
             aqua::net::kRtpPayloadTypePcm, payload(s), now);
         now += 2'000'000ull;
     }
@@ -1086,7 +1080,8 @@ TEST(PlayoutControllerTest, BackwardReanchorNotSuppressedWhenNoContentBehindPlay
     ASSERT_GT(P0, 70u);
     ASSERT_EQ(c->lead_frames(), 0u);
     // 前方放一个 Ready 包（Accepted 未消费）→ first_available=P0+2 >= play（后方无存货）。
-    ASSERT_EQ(c->push(P0 + 2, static_cast<std::uint32_t>(P0 + 2) * F, 0x1u,
+    ASSERT_EQ(c->push(static_cast<std::uint16_t>(P0 + 2),
+                  static_cast<std::uint32_t>(P0 + 2) * F, 0x1u,
                   aqua::net::kRtpPayloadTypePcm, payload(P0 + 2), now),
         aqua::net::PacketStorePushResult::Accepted);
     const auto supp_before = c->reanchor_suppressed();
@@ -1118,7 +1113,7 @@ TEST(PlayoutControllerTest, ClassicLateBurstEmptyStoreAppliesWithoutSuppression)
         return std::vector<std::byte>(static_cast<std::size_t>(F) * FB, static_cast<std::byte>(s + 1));
     };
     std::vector<std::byte> out(static_cast<std::size_t>(F) * FB);
-    c->push(0, 0, 0x1u, aqua::net::kRtpPayloadTypePcm, payload(0), 1'000'000'000ull);
+    (void)c->push(0, 0, 0x1u, aqua::net::kRtpPayloadTypePcm, payload(0), 1'000'000'000ull);
     (void)c->pull(out, 1'000'000'000ull);
     for (int i = 0; i < 20; ++i) {
         (void)c->pull(out, 1'000'000'000ull + static_cast<std::uint64_t>(i + 1) * 10'000'000ull);
@@ -1126,7 +1121,7 @@ TEST(PlayoutControllerTest, ClassicLateBurstEmptyStoreAppliesWithoutSuppression)
     ASSERT_GT(c->play_sequence(), 10u);
     const auto supp_before = c->reanchor_suppressed();
     for (std::uint64_t s = 1; s <= 8; ++s) {
-        c->push(static_cast<std::uint16_t>(s), static_cast<std::uint32_t>(s) * F, 0x1u,
+        (void)c->push(static_cast<std::uint16_t>(s), static_cast<std::uint32_t>(s) * F, 0x1u,
             aqua::net::kRtpPayloadTypePcm, payload(s), 0);
     }
     (void)c->pull(out, 1'000'000'000ull + 400'000'000ull);

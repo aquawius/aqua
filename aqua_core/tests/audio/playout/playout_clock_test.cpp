@@ -79,7 +79,7 @@ TEST(PlayoutClockTest, ExactMediaDecoupledFromSlotGrid)
     EXPECT_EQ(clock.packet_start(), 800u);
     EXPECT_EQ(clock.offset(), 0u); // P=768 < m=800 → 洞，offset 0
     EXPECT_EQ(clock.frames_remaining_in_packet(), 128u); // 800+96−768
-    clock.advance(82); // P=850，仍在包 [800,896) 内
+    (void)clock.advance(82); // P=850，仍在包 [800,896) 内
     EXPECT_EQ(clock.media_frames(), 850u);
     EXPECT_EQ(clock.sequence(), 8u); // 未跨包尾，k 不动
     EXPECT_EQ(clock.offset(), 50u); // 850−800，精确槽内偏移
@@ -110,7 +110,7 @@ TEST(PlayoutClockTest, AdvanceCrossesPacketBoundaryNotGrid)
     PlayoutClock clock;
     clock.seed(8, 96);
     clock.set_packet_start(800); // 包 [800,896)
-    clock.advance(82); // P=850
+    (void)clock.advance(82); // P=850
     EXPECT_EQ(clock.advance(46), 1u); // P=896 >= 896 → 跨 1 包
     EXPECT_EQ(clock.media_frames(), 896u);
     EXPECT_EQ(clock.sequence(), 9u);

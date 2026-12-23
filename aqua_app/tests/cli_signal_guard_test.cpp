@@ -186,7 +186,7 @@ public:
         return output_text_.find(token) != std::string::npos;
     }
 
-    bool send_signal(bool second = false)
+    bool send_signal([[maybe_unused]] bool second = false)
     {
 #ifdef _WIN32
         const char command = second ? '2' : '1';

@@ -51,7 +51,7 @@ struct SwitchResult {
     if (elapsed <= 0) {
         return 0;
     }
-    constexpr auto max_ms = static_cast<decltype(elapsed)>(
+    constexpr auto max_ms = static_cast<std::chrono::milliseconds::rep>(
         (std::numeric_limits<std::uint32_t>::max)());
     return elapsed >= max_ms
         ? (std::numeric_limits<std::uint32_t>::max)()

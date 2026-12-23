@@ -153,7 +153,7 @@ namespace {
             std::chrono::milliseconds start_delay { 0 }; // start() 内耗时（模拟设备打开）
             std::chrono::milliseconds pull_interval { 1 }; // 回调节奏
             std::uint32_t frames_per_callback = kFrameCount;
-            std::optional<AudioError> start_event_error;
+            std::optional<AudioError> start_event_error = std::nullopt;
             bool start_event_stale = false;
         };
 

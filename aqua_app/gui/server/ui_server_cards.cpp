@@ -709,7 +709,8 @@ namespace server_ui_detail {
                 + format_span_ms(static_cast<double>(d.capture.last_resume_gap_frames) * 1000.0
                     / static_cast<double>(sample_rate));
         } else {
-            timeline = format_printf("恢复欠账 %llu 帧", d.capture.last_resume_gap_frames);
+            timeline = format_printf("恢复欠账 %llu 帧",
+                static_cast<unsigned long long>(d.capture.last_resume_gap_frames));
         }
         timeline += " / 时间线缺口 " + format_span_ms(d.capture.last_timeline_gap_ms);
         if (d.capture.timeline_skipped_frames > 0) {
@@ -718,7 +719,8 @@ namespace server_ui_detail {
                     + format_span_ms(static_cast<double>(d.capture.timeline_skipped_frames) * 1000.0
                         / static_cast<double>(session_rate));
             } else {
-                timeline += format_printf(" / 跳过 %llu 帧", d.capture.timeline_skipped_frames);
+                timeline += format_printf(" / 跳过 %llu 帧",
+                    static_cast<unsigned long long>(d.capture.timeline_skipped_frames));
             }
         }
         if (d.capture.resample_dropped_frames > 0) {
@@ -728,7 +730,7 @@ namespace server_ui_detail {
                         / static_cast<double>(sample_rate));
             } else {
                 timeline += format_printf(" / 重采样丢弃 %llu 帧",
-                    d.capture.resample_dropped_frames);
+                    static_cast<unsigned long long>(d.capture.resample_dropped_frames));
             }
         }
         timeline += format_printf(" / 不连续 %llu",

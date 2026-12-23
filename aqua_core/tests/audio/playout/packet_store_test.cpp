@@ -422,7 +422,7 @@ TEST(PacketStoreTest, FirstAvailableMediaWithoutFloorUsesSequenceOrder)
     const auto payload = make_payload(8, std::byte { 0x68 });
     std::uint64_t ext = 0;
     constexpr std::array<std::pair<std::uint64_t, std::uint64_t>, 3> entries { { { 9, 900 }, { 5, 700 }, { 7, 100 } } };
-    for (const auto [seq, media] : entries) {
+    for (const auto& [seq, media] : entries) {
         ASSERT_EQ((*store)->push_u64(seq, media, payload,
                       aqua::net::kRtpPayloadTypePcm, seq, ext),
             PacketStorePushResult::Accepted);
@@ -441,7 +441,7 @@ TEST(PacketStoreTest, FirstAvailableMediaWithFloorChecksLogicalSequenceFromFloor
     const auto payload = make_payload(8, std::byte { 0x69 });
     std::uint64_t ext = 0;
     constexpr std::array<std::pair<std::uint64_t, std::uint64_t>, 3> entries { { { 9, 900 }, { 12, 1200 }, { 14, 1400 } } };
-    for (const auto [seq, media] : entries) {
+    for (const auto& [seq, media] : entries) {
         ASSERT_EQ((*store)->push_u64(seq, media, payload,
                       aqua::net::kRtpPayloadTypePcm, seq, ext),
             PacketStorePushResult::Accepted);

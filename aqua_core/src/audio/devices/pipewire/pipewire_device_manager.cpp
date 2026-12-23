@@ -30,7 +30,7 @@ namespace {
 struct NodeState {
     AudioDevice device;
     int priority = 0;
-    PipeWireFormatCaps caps;
+    PipeWireFormatCaps caps {};
     pw_node* proxy = nullptr;
     spa_hook hook {};
     bool hook_added = false;

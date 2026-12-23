@@ -22,11 +22,6 @@ float read_f32(const std::byte* data)
     return value;
 }
 
-void write_f32(std::byte* data, float value)
-{
-    std::memcpy(data, &value, sizeof(value));
-}
-
 TEST(PcmFormatConverterTest, RejectsInvalidConfig)
 {
     EXPECT_FALSE(PcmFormatConverter::create(PcmFormatConverterConfig {

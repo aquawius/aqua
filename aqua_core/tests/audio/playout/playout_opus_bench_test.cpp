@@ -238,7 +238,6 @@ TEST(PlayoutOpusBenchTest, PlcQualityVersusGapLength)
         const auto decoder = make_media_decoder(MediaCodecKind::Opus, kFormat, kF);
         double signal = 0.0;
         double error = 0.0;
-        std::uint32_t trials = 0;
         // 每隔 40 槽放一次缺口，避开两端。
         for (std::uint32_t start = 40; start + gap_len + 40 < kSlots; start += 40) {
             for (std::uint32_t slot = 0; slot < kSlots; ++slot) {
@@ -259,7 +258,6 @@ TEST(PlayoutOpusBenchTest, PlcQualityVersusGapLength)
                     (void)decoder->decode(payloads[slot], kF);
                 }
             }
-            ++trials;
         }
         if (error <= 0.0) {
             return 99.0;

@@ -70,16 +70,6 @@ std::vector<std::byte> push_stream(PlayoutController& controller, std::uint64_t 
     return reference;
 }
 
-std::uint64_t hash_bytes(const std::vector<std::byte>& data)
-{
-    std::uint64_t h = 1469598103934665603ull;
-    for (const auto b : data) {
-        h ^= static_cast<std::uint64_t>(std::to_integer<unsigned int>(b));
-        h *= 1099511628211ull;
-    }
-    return h;
-}
-
 } // namespace
 
 // 任意 callback 尺寸：输出必须与参考流逐字节相同。
@@ -93,7 +83,6 @@ TEST(PlayoutStreamTest, AnyCallbackSizeIsByteExact)
         const auto reference = push_stream(*controller, 0, kSlots);
 
         std::vector<std::byte> produced;
-        const auto total_frames = kSlots * kFrameCount;
         while (produced.size() < reference.size()) {
             std::vector<std::byte> out(
                 static_cast<std::size_t>(callback_frames) * kFrameBytes, std::byte { 0xEE });

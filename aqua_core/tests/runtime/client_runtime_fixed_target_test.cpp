@@ -64,14 +64,6 @@ constexpr std::uint32_t kRate = 48000;
 constexpr std::uint32_t kPayloadBytes = kF * 2;
 constexpr std::uint32_t kSsrc = 0x5A5A5A5Au;
 
-std::uint64_t now_ns()
-{
-    return static_cast<std::uint64_t>(
-        std::chrono::duration_cast<std::chrono::nanoseconds>(
-            std::chrono::steady_clock::now().time_since_epoch())
-            .count());
-}
-
 template <typename Pred>
 bool wait_for(Pred pred, std::chrono::milliseconds timeout = 5000ms)
 {

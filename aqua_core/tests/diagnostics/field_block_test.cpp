@@ -38,8 +38,8 @@ TEST(FieldBlockRateCounterTest, DeltaIsExactAcrossSamples)
 TEST(FieldBlockRateCounterTest, CounterResetClampsDeltaToZero)
 {
     RateCounter rc;
-    rc.fmt(1000);
-    rc.fmt(1200);
+    (void)rc.fmt(1000);
+    (void)rc.fmt(1200);
     // 计数器回退（1200 -> 500）：delta 必须为 0，不得出现负速率。
     const std::string reset = rc.fmt(500);
     EXPECT_EQ(reset.substr(0, 6), "500/0/");
@@ -96,7 +96,7 @@ TEST(FieldBlockBlockTest, RateFieldEmbedsRateCounter)
 {
     FieldBlock b;
     RateCounter rc;
-    rc.fmt(5);
+    (void)rc.fmt(5);
     // 上一拍 total=5，本拍 total=12 -> delta=7。
     b.rate("ev", rc, 12);
     // 上一拍 total=5，本拍 total=12 -> delta=7；rate 取决于两次调用间真实间隔，

@@ -72,7 +72,7 @@ namespace {
             // WASAPI stop 的 join 竞态：stop SetEvent(error_event) 前，event
             // 线程可能已消费真实错误并回调——错误恰在切换事务 stop 阶段投递）。
             bool fire_event_on_stop = false;
-            std::optional<AudioError> start_event_error;
+            std::optional<AudioError> start_event_error = std::nullopt;
             bool start_event_stale = false;
         };
 

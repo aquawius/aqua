@@ -358,10 +358,6 @@ TEST(PlayoutPcmConcealQualityTest, EnvelopeModulationAtSlotRateIsAtLeast10DbDown
         const double ptime_ms = 1000.0 * frames / kRate;
         const double worst = max_slot_rate_modulation(rig, ptime_ms);
         const auto env = envelope_1ms(rig, kGapStartMs, kGapMs);
-        double dc = 0.0;
-        for (const auto v : env) {
-            dc += v;
-        }
         std::printf("CONCEAL_QUALITY modulation ptime_ms=%.1f worst=%.4f (%.1f dB) "
                     "env0=%.5f envN=%.5f\n",
             ptime_ms, worst, worst > 0.0 ? 20.0 * std::log10(worst) : -999.0, env.front(),

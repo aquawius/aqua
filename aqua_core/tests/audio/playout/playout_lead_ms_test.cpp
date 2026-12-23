@@ -118,7 +118,7 @@ TEST(PlayoutLeadMsTest, B_NearestRankMatchesTheObservedBuckets)
 // C｜退化分布：每推一包 pull 一包，lead 恒定 ⇒ 百分位定义无歧义。
 TEST(PlayoutLeadMsTest, C_DegenerateDistributionPinsMillisecondBuckets)
 {
-    for (const auto [frames, frame_bytes] : { std::pair<std::uint32_t, std::uint32_t> { 175, 4 },
+    for (const auto& [frames, frame_bytes] : { std::pair<std::uint32_t, std::uint32_t> { 175, 4 },
              std::pair<std::uint32_t, std::uint32_t> { 480, 2 } }) {
         const double packet_ms = static_cast<double>(frames) * 1000.0 / kRate;
         PlayoutPolicyConfig policy;
