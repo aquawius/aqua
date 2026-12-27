@@ -449,7 +449,7 @@ TEST(ControlClientTest, KeepaliveStartAndStopAreSafeUnderConcurrency)
     workers.reserve(worker_count);
 
     for (int i = 0; i < worker_count; ++i) {
-        workers.emplace_back([&] {
+        workers.emplace_back([&, i] {
             ready.fetch_add(1, std::memory_order_release);
             while (!go.load(std::memory_order_acquire)) {
                 std::this_thread::yield();
