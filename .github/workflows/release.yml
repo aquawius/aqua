@@ -213,10 +213,10 @@ jobs:
       - name: Install system dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-14 g++-14 pkg-config ninja-build autoconf automake libtool autoconf-archive \
-            libpipewire-0.3-dev libspa-0.2-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+          sudo apt-get install -y gcc-14 g++-14 pkg-config ninja-build autoconf automake libtool libltdl-dev autoconf-archive \
+            libpipewire-0.3-dev libspa-0.2-dev libx11-dev libxext-dev libxft-dev libxrender-dev libxrandr-dev libxcursor-dev \
             libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
-            libegl1-mesa-dev libgl1-mesa-dev libibus-1.0-dev libasound2-dev libpulse-dev \
+            libegl1-mesa-dev libegl-dev libgl1-mesa-dev libibus-1.0-dev libasound2-dev libpulse-dev \
             libudev-dev libdecor-0-dev libdrm-dev libgbm-dev zip unzip
 
       - name: Install CMake
