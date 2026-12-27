@@ -51,6 +51,12 @@ else ()
     add_compile_options(-Wall -Wextra -Wpedantic)
 endif ()
 
+if (CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    # GCC 可能把非 lock-free 的 std::atomic<SwitchResult> 降级为
+    # __atomic_load/__atomic_store（libatomic），必须显式链接以覆盖所有测试/前端。
+    link_libraries(atomic)
+endif ()
+
 # ---- 工具链前置：std::jthread / std::stop_token ----
 # 全仓库的并发原语（jthread 线程 + stop_token 协作取消），无回退实现，缺失时
 # 编译期是几百行 "no type named 'jthread'" 迷雾。这里在 configure 期钉死结论：

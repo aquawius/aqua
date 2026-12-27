@@ -637,7 +637,7 @@ void draw_format_row(UiState& s)
     const std::string full = s.demo ? std::string(demo_format().summary) : s.session.audio_format;
 
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled(ui_text(UiStringId::TelemetryFormatTitle).data());
+    ImGui::TextDisabled("%s", ui_text(UiStringId::TelemetryFormatTitle).data());
     const ImGuiStyle& st = ImGui::GetStyle();
     const float value_x = ImGui::GetItemRectMax().x - ImGui::GetWindowPos().x + 14.0f;
 
