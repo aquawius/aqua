@@ -80,7 +80,7 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Install CMake + Ninja
-        uses: lukka/get-cmake@v4.5.1
+        uses: lukka/get-cmake@v4.5.2
         with:
           cmakeVersion: "4.4.5"
           ninjaVersion: "1.13.2"
@@ -243,7 +243,7 @@ jobs:
           "version=$version" >> $env:GITHUB_OUTPUT
 
       - name: Install CMake + Ninja
-        uses: lukka/get-cmake@v4.5.1
+        uses: lukka/get-cmake@v4.5.2
         with:
           cmakeVersion: "4.4.5"
           ninjaVersion: "1.13.2"
@@ -489,7 +489,7 @@ jobs:
             release-assets/*.apk
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v3.0.6
+        uses: softprops/action-gh-release@v3.1.0
         with:
           tag_name: ${{ env.RELEASE_TAG }}
           name: Aqua ${{ needs.windows.outputs.version }}
