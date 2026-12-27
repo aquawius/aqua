@@ -82,10 +82,10 @@ target_link_libraries(aqua_client_cli PRIVATE
 # SDLRenderer3 renderer binding，二者由 vcpkg port 编入 imgui 静态库、只装头文件）。
 #
 # 依赖独立性：imgui / sdl3 只声明在根 vcpkg.json 的 manifest feature "gui" 中，
-# 由桌面 preset 的 VCPKG_MANIFEST_FEATURES（"tests;gui"）激活。因此：
+# 由桌面 preset 的 VCPKG_MANIFEST_FEATURES（"tests;gui;server"）激活。因此：
 #   构建 GUI（默认）：cmake --preset windows-x64-debug
 #   不构建 GUI      ：cmake --preset windows-x64-debug -DAQUA_BUILD_GUI=OFF \
-#                       -DVCPKG_MANIFEST_FEATURES=tests
+#                       -DVCPKG_MANIFEST_FEATURES="tests;server"
 #     —— vcpkg 不下载/编译 imgui 与 sdl3，本 target 也不定义。
 #     只传 -DAQUA_BUILD_GUI=OFF 而忘记关 feature 时，依赖仍会被安装（仅不构建）。
 if (AQUA_BUILD_GUI)

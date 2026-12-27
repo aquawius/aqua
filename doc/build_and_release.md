@@ -188,7 +188,8 @@ aqua/
 | `aqua_core_contracts`                                                                     | 公共 include 根与生成版本头                                                                                               | INTERFACE；不拥有实现；物理根保持 `<aqua/...>` 源码兼容                         |
 | `aqua_core_*_headers`                                                                     | audio_base / foundation / media / devices / audio_stream / session / net / runtime / server / client / diagnostics 模块头 | INTERFACE；显式声明单向 DAG，模块边界由 include boundary 契约约束               |
 | `aqua_core_foundation`                                                                    | logger / address                                                                                                          | 静态库；链接 `aqua_core_foundation_headers`、Asio、spdlog                       |
-| `aqua_core_media`                                                                         | codec / block ring / packetizer / SRC                                                                                     | 静态库；链接 `aqua_core_media_headers`；Opus/SpeexDSP 为私有依赖                |
+| `aqua_core_media`                                                                         | codec / block ring / packetizer / PCM 格式转换                                                                            | 静态库；链接 `aqua_core_media_headers`；Opus 为私有依赖                         |
+| `aqua_core_capture_format`                                                                | 服务端采集 SRC（`SampleRateConverter` / SpeexDSP）                                                                        | 静态库；链接 `aqua_core_audio_base_headers`；仅 `server` feature 安装 SpeexDSP，由 `aqua_server_core` 私有链入 |
 | `aqua_core_session`                                                                       | SessionManager / StreamProfile                                                                                            | 静态库；依赖 foundation/media                                                   |
 | `aqua_core_net`                                                                           | UDP transport / frame / assembler / control protocol / stream table                                                       | 静态库；依赖 foundation/media/session                                           |
 | `aqua_core_devices`                                                                       | 设备枚举、轮询、WASAPI/AAudio manager                                                                                     | 静态库；按平台加入后端                                                          |
@@ -342,7 +343,7 @@ cmake --build <build-dir> --target aqua_capi
 
 Android preset 的关键值：`arm64-v8a`、`android-28`、`c++_shared`、Ninja、
 `arm64-android` triplet、`AQUA_BUILD_TEST=OFF`、`AQUA_BUILD_APPS=OFF`、
-`AQUA_BUILD_C_API=ON`、`VCPKG_MANIFEST_FEATURES=""`。ABI 只有 arm64-v8a；minSdk 由 app 的
+`AQUA_BUILD_SERVER_CORE=OFF`、`AQUA_BUILD_C_API=ON`、`VCPKG_MANIFEST_FEATURES=""`。ABI 只有 arm64-v8a；minSdk 由 app 的
 `build.gradle.kts` 固定为 28，compileSdk 为 API 37.2（`compileSdk { version = release(37) { minorApiLevel = 2 } }`），
 `buildToolsVersion = "37.0.0"`，targetSdk 为 37。
 
