@@ -229,16 +229,22 @@ struct ProxyFixture : ::testing::Test {
         return { };
     }
 
-    bool wait_rx(const std::string& dir, std::uint64_t target, std::chrono::milliseconds timeout = 5s)
+    bool wait_stat_ge(const std::string& dir, const std::string& key,
+        std::uint64_t target, std::chrono::milliseconds timeout = 5s)
     {
         const auto deadline = std::chrono::steady_clock::now() + timeout;
         while (std::chrono::steady_clock::now() < deadline) {
-            if (json_u64(stats_line(dir), "rx") >= target) {
+            if (json_u64(stats_line(dir), key) >= target) {
                 return true;
             }
             std::this_thread::sleep_for(5ms);
         }
         return false;
+    }
+
+    bool wait_rx(const std::string& dir, std::uint64_t target, std::chrono::milliseconds timeout = 5s)
+    {
+        return wait_stat_ge(dir, "rx", target, timeout);
     }
 
     // 建立 client endpoint 学习：client 发一个上行包，server 收到并记住代理源地址。
@@ -403,7 +409,9 @@ TEST_F(ProxyFixture, ClearCancelsDelayedSendAndKeepsOtherDirectionAlive)
     auto relay_src = learn_client();
     ASSERT_EQ(ctl_cmd("set down delay 200", 1), std::vector<std::string> { "OK" });
     send_udp(server, relay_src, payload(1));
-    EXPECT_EQ(json_u64(stats_line("down"), "delayed"), 1u);
+    // UDP 收包与 TCP stats 查询是 io 线程上的两个独立事件：必须等 relay 真正
+    // 处理完该包（delayed 计数更新）再 clear，否则 ASan/慢机下会先读到 0。
+    ASSERT_TRUE(wait_stat_ge("down", "delayed", 1u)) << stats_line("down");
     ASSERT_EQ(ctl_cmd("clear down", 1), std::vector<std::string> { "OK" });
 
     // 等过原 due time；clear 后旧下行包既不能到达，也不能增加 tx。
@@ -430,6 +438,7 @@ TEST_F(ProxyFixture, ExtremeFiniteControlDurationsAreRejected)
     }
     ASSERT_EQ(ctl_cmd("set down delay 60000", 1), std::vector<std::string> { "OK" });
     send_udp(server, relay_src, payload(1));
+    ASSERT_TRUE(wait_stat_ge("down", "delayed", 1u)) << stats_line("down");
     const auto down = stats_line("down");
     EXPECT_EQ(json_u64(down, "delayed"), 1u);
     EXPECT_NE(down.find(R"("delay_cur_ms":60000.000)"), std::string::npos);
@@ -485,6 +494,7 @@ TEST_F(ProxyFixture, ResetCancelsDelayedSendAcrossRelearn)
     auto relay_src = learn_client();
     ASSERT_EQ(ctl_cmd("set down delay 200", 1), std::vector<std::string> { "OK" });
     send_udp(server, relay_src, payload(1));
+    ASSERT_TRUE(wait_stat_ge("down", "delayed", 1u)) << stats_line("down");
     EXPECT_EQ(json_u64(stats_line("down"), "delayed"), 1u);
     ASSERT_EQ(ctl_cmd("reset", 1), std::vector<std::string> { "OK" });
 
