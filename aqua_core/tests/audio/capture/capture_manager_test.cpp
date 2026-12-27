@@ -320,6 +320,11 @@ namespace {
             }
         }
 
+        void set_supports_format_result(std::expected<bool, AudioError> result)
+        {
+            supports_format_result_ = std::move(result);
+        }
+
         [[nodiscard]] std::vector<AudioDevice>
         enumerate(AudioDeviceDirection direction) const override
         {
@@ -368,11 +373,25 @@ namespace {
             return std::unexpected(AudioError::DeviceNotFound);
         }
 
+        [[nodiscard]] std::expected<bool, AudioError> supports_format(
+            AudioDeviceDirection direction, const AudioDeviceId& device_id,
+            const AudioFormat& format) const override
+        {
+            (void)direction;
+            (void)device_id;
+            (void)format;
+            if (supports_format_result_) {
+                return *supports_format_result_;
+            }
+            return std::unexpected(AudioError::NotSupported);
+        }
+
     private:
         std::vector<AudioDevice> input_devices_;
         std::vector<AudioDevice> output_devices_;
         AudioDeviceId default_input_;
         AudioDeviceId default_output_;
+        std::optional<std::expected<bool, AudioError>> supports_format_result_;
     };
 
     AudioDevice make_device(const char* id, AudioDeviceDirection direction)
@@ -637,6 +656,49 @@ namespace {
         ASSERT_FALSE(result.has_value());
         EXPECT_EQ(result.error(), AudioError::FormatUnsupported);
         EXPECT_EQ(manager.state(), CaptureSwitchState::Fatal);
+        manager.stop();
+    }
+
+    TEST(CaptureManagerSwitchTest, PreflightRejectsUnsupportedCandidateWithoutBackendStart)
+    {
+        auto devices = make_loopback_devices();
+        auto mock = std::make_unique<MockAudioCapture>();
+        auto* mock_ptr = mock.get();
+        CaptureManager manager(std::move(mock), devices.get());
+
+        ASSERT_TRUE(manager.start(make_capture_config(),
+                               [](const AudioBlock&) noexcept { })
+                .has_value());
+        ASSERT_EQ(mock_ptr->start_attempts(), 1U);
+
+        // 切换候选前设备管理器明确答复：会话格式（首流已钉死）不被支持。
+        // 预检应在调用 backend start 之前拒绝所有候选 -> 链耗尽 Fatal，
+        // 后端 start 次数保持初始的 1 次。
+        devices->set_supports_format_result(false);
+        const auto result = manager.restart_on_error();
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), AudioError::FormatUnsupported);
+        EXPECT_EQ(manager.state(), CaptureSwitchState::Fatal);
+        EXPECT_EQ(mock_ptr->start_attempts(), 1U);
+        manager.stop();
+    }
+
+    TEST(CaptureManagerSwitchTest, FormatQueryUnavailableFallsThroughToBackend)
+    {
+        auto devices = make_loopback_devices();
+        auto mock = std::make_unique<MockAudioCapture>();
+        auto* mock_ptr = mock.get();
+        CaptureManager manager(std::move(mock), devices.get());
+
+        ASSERT_TRUE(manager.start(make_capture_config(),
+                               [](const AudioBlock&) noexcept { })
+                .has_value());
+        // 模拟不支持能力查询的后端（NotSupported）：预检不得把它当成 false，
+        // 仍应交给 backend 完成最终校验并成功 restart。
+        devices->set_supports_format_result(std::unexpected(AudioError::NotSupported));
+        const auto result = manager.restart_on_error();
+        ASSERT_TRUE(result.has_value()) << audio::audio_error_name(result.error());
+        EXPECT_EQ(mock_ptr->start_attempts(), 2U);
         manager.stop();
     }
 

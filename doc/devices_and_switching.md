@@ -36,6 +36,7 @@ Fatal，播放侧要求降级到系统默认。这个差异由 `RouteLossAction`
 - `AudioDeviceManager` 对外提供五类查询：`enumerate(direction)`、`default_device(direction)`、
   `default_format(direction, requested)`、`resolve(direction, requested)`、
   `supports_format(direction, device_id, format)`（另有控制面用的 `enumerate_checked()`）。它不持有音频流，不触碰实时线程。
+- `CaptureManager` 在候选 `start_stream` 解析设备后、调用 backend `start()` 前，若会话格式已钉死，会先用 `AudioDeviceManager::supports_format` 做预检：明确不支持直接按 `FormatUnsupported` 失败，查询失败（除 `NotSupported` 表示查询不可用）按该错误失败，`NotSupported` 按未知放行给 backend 的最终严格检查。这样候选链无需先打开一个必然被拒绝的 backend 流，同时保留 backend 的最终校验。
 - `requested == nullopt` 表示“由当前平台选择该方向的默认设备”。
 - `supports_format` 是跨后端的格式能力查询，语义固定为严格原生格式：
     - `true`：后端能在该方向以**精确请求格式**（encoding + channels + sample_rate 完全相等）启动流，不依赖系统/引擎的隐式重采样或声道转换；

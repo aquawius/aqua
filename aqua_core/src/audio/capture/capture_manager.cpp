@@ -90,6 +90,28 @@ std::expected<void, AudioError> CaptureManager::start_stream(
         // 自动重路由——因此钉住解析值不会削弱跟随语义。
         start_config.route = AudioRoute::pin(resolved->id);
         resolved_device = resolved->id;
+        // 候选格式预检：首流后 format 已钉死；在触碰 backend 前先问设备能力，
+        // 避免对不支持会话格式的候选走一次 stop/start（真实切换事务里旧流已先停）。
+        // NotSupported 表示后端未提供能力查询（如测试 stub），按未知放行，仍由
+        // backend start 做最终严格校验。
+        if (route_config.format && route_config.format->is_valid()) {
+            const auto supported
+                = device_manager_->supports_format(direction, resolved->id, *route_config.format);
+            if (!supported) {
+                if (supported.error() != AudioError::NotSupported) {
+                    log_warn_fmt("event=capture.candidate_format_query_failed device=\"{}\" err={}",
+                        aqua::log_quote(resolved->id.value()),
+                        audio_error_name(supported.error()));
+                    return std::unexpected(supported.error());
+                }
+            } else if (!*supported) {
+                log_warn_fmt("event=capture.candidate_format_unsupported device=\"{}\" encoding={} channels={} sample_rate_hz={}",
+                    aqua::log_quote(resolved->id.value()),
+                    static_cast<int>(route_config.format->encoding),
+                    route_config.format->channels, route_config.format->sample_rate);
+                return std::unexpected(AudioError::FormatUnsupported);
+            }
+        }
     } else {
         // 测试构造无设备系统入口：直接使用请求值。
         resolved_device = requested;

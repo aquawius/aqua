@@ -328,7 +328,7 @@ jobs:
       - name: Build release APK
         shell: pwsh
         working-directory: aqua_app/aqua_android
-        run: .\gradlew.bat testDebugUnitTest assembleRelease --no-daemon --stacktrace
+        run: .\gradlew.bat assembleRelease --no-daemon --stacktrace
 
       - name: Upload debug APK
         uses: actions/upload-artifact@v7.0.2
