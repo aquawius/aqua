@@ -1,4 +1,4 @@
-#include "aqua/audio/format/sample_rate_converter.h"
+#include "aqua/audio/capture/sample_rate_converter.h"
 
 #include "aqua/audio/audio_format.h"
 

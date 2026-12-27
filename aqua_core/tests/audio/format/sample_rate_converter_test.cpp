@@ -5,7 +5,7 @@
 // 延迟、int16/float 两条路径都要真的跑一遍。
 
 #include "aqua/audio/audio_format.h"
-#include "aqua/audio/format/sample_rate_converter.h"
+#include "aqua/audio/capture/sample_rate_converter.h"
 
 #include <gtest/gtest.h>
 

@@ -9,7 +9,7 @@
 #include "aqua/audio/capture/capture_timeline.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/audio/format/pcm_format_converter.h"
-#include "aqua/audio/format/sample_rate_converter.h"
+#include "aqua/audio/capture/sample_rate_converter.h"
 #include "aqua/audio/buffer/audio_block_ring.h"
 #include "aqua/runtime/server_diagnostics_snapshot.h"
 #include "aqua/config/control_config.h"

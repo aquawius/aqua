@@ -77,6 +77,7 @@ file(GLOB AQUA_RUNTIME_HEADERS CONFIGURE_DEPENDS
 file(GLOB AQUA_SERVER_HEADERS CONFIGURE_DEPENDS
         ${AQUA_PUBLIC_INCLUDE_DIR}/audio/capture/*.h)
 list(FILTER AQUA_SERVER_HEADERS EXCLUDE REGEX "/capture_state\\.h$")
+list(FILTER AQUA_SERVER_HEADERS EXCLUDE REGEX "/sample_rate_converter\\.h$")
 list(APPEND AQUA_SERVER_HEADERS
         ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/server_runtime.h
         ${AQUA_PUBLIC_INCLUDE_DIR}/runtime/server_runtime_config.h
@@ -103,6 +104,12 @@ add_library(aqua_core_media_headers INTERFACE)
 target_link_libraries(aqua_core_media_headers INTERFACE
         aqua_core_audio_base_headers aqua_core_foundation_headers)
 target_sources(aqua_core_media_headers INTERFACE ${AQUA_MEDIA_HEADERS})
+
+add_library(aqua_core_capture_format_headers INTERFACE)
+target_link_libraries(aqua_core_capture_format_headers INTERFACE
+        aqua_core_audio_base_headers)
+target_sources(aqua_core_capture_format_headers INTERFACE
+        ${AQUA_PUBLIC_INCLUDE_DIR}/audio/capture/sample_rate_converter.h)
 
 add_library(aqua_core_devices_headers INTERFACE)
 target_link_libraries(aqua_core_devices_headers INTERFACE
@@ -136,7 +143,8 @@ target_sources(aqua_core_runtime_headers INTERFACE ${AQUA_RUNTIME_HEADERS})
 add_library(aqua_core_server_headers INTERFACE)
 target_link_libraries(aqua_core_server_headers INTERFACE
         aqua_core_runtime_headers aqua_core_audio_base_headers
-        aqua_core_media_headers aqua_core_devices_headers)
+        aqua_core_media_headers aqua_core_devices_headers
+        aqua_core_capture_format_headers)
 target_sources(aqua_core_server_headers INTERFACE ${AQUA_SERVER_HEADERS})
 
 add_library(aqua_core_client_headers INTERFACE)
@@ -182,10 +190,10 @@ target_link_libraries(aqua_core_media
 # ---- Capture format：服务端 Opus 48k 采样率转换（唯一 SpeexDSP 消费者）----
 if (TARGET SpeexDSP::speexdsp)
     add_library(aqua_core_capture_format STATIC
-            src/audio/format/sample_rate_converter.cpp
+            src/audio/capture/sample_rate_converter.cpp
     )
     target_link_libraries(aqua_core_capture_format
-            PUBLIC aqua_core_audio_base_headers
+            PUBLIC aqua_core_capture_format_headers
             PRIVATE aqua_core_foundation SpeexDSP::speexdsp
     )
 endif ()

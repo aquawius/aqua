@@ -2,7 +2,7 @@
 
 #include "aqua/audio/audio_block.h"
 #include "aqua/audio/capture/capture_state.h"
-#include "aqua/audio/format/sample_rate_converter.h"
+#include "aqua/audio/capture/sample_rate_converter.h"
 #include "aqua/logger/logger.h"
 #include "aqua/util/steady_time.h"
 
