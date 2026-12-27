@@ -1,6 +1,6 @@
 name: CI
 
-# 手动选择平台；每个 job 一次构建该平台的 Debug + Release 两种配置。
+# 手动可选择平台；push/PR 自动跑全平台。每个 job 一次构建该平台的 Debug + Release 两种配置。
 # vcpkg 的 x64-windows / arm64-android triplet 本来就会一次装出 Debug+Release
 # 两套依赖，所以两种配置放在同一个 job 里：依赖只编译一次，第二个 configure
 # 直接从本 job 已写入的 .vcpkg-cache 解包，不会在两台机器上重复冷编译。
@@ -16,19 +16,32 @@ on:
           - windows
           - linux
           - android
+          - sanitize
           - all
+  push:
+    branches:
+      - master
+    paths-ignore:
+      - 'doc/**'
+      - 'README*'
+  pull_request:
+    branches:
+      - master
+    paths-ignore:
+      - 'doc/**'
+      - 'README*'
 
 permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ inputs.target }}
+  group: ci-${{ github.ref }}-${{ inputs.target || 'all' }}
   cancel-in-progress: true
 
 jobs:
   linux:
     name: Linux x64 (Debug + Release)
-    if: ${{ inputs.target == 'all' || inputs.target == 'linux' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'linux' }}
     runs-on: ubuntu-24.04
     env:
       CC: gcc-14
@@ -105,7 +118,7 @@ jobs:
 
   windows:
     name: Windows x64 (Debug + Release)
-    if: ${{ inputs.target == 'all' || inputs.target == 'windows' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'windows' }}
     runs-on: windows-2025-vs2026
 
     steps:
@@ -225,7 +238,7 @@ jobs:
 
   android:
     name: Android arm64 (Debug + Release)
-    if: ${{ inputs.target == 'all' || inputs.target == 'android' }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'android' }}
     runs-on: windows-2025-vs2026
 
     steps:
@@ -332,3 +345,66 @@ jobs:
           path: aqua_app/aqua_android/app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error
           retention-days: 7
+
+  linux-sanitize:
+    name: Linux x64 ASan+UBSan (Debug)
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'sanitize' }}
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      VCPKG_DISABLE_METRICS: '1'
+      # 平台/外部库的退出期资源可能不属于测试覆盖范围；先聚焦 UAF/OOB/UB。
+      ASAN_OPTIONS: detect_leaks=0
+      UBSAN_OPTIONS: print_stacktrace=1:halt_on_error=1
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-14 g++-14 pkg-config ninja-build autoconf automake libtool autoconf-archive \
+            libpipewire-0.3-dev libspa-0.2-dev libx11-dev libxext-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libegl1-mesa-dev libgl1-mesa-dev libibus-1.0-dev libasound2-dev libpulse-dev \
+            libudev-dev libdecor-0-dev libdrm-dev libgbm-dev zip unzip
+
+      - name: Install CMake
+        uses: lukka/get-cmake@v4.5.1
+        with:
+          cmakeVersion: '4.4.5'
+          ninjaVersion: '1.13.2'
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ github.workspace }}/.vcpkg-cache
+          key: vcpkg-linux-x64-ubuntu2404-gcc14-${{ hashFiles('vcpkg.json', 'CMakePresets.json') }}
+          restore-keys: |
+            vcpkg-linux-x64-ubuntu2404-gcc14-
+
+      - name: Bootstrap vcpkg
+        run: |
+          baseline=$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])')
+          git init "$RUNNER_TEMP/vcpkg"
+          git -C "$RUNNER_TEMP/vcpkg" remote add origin https://github.com/microsoft/vcpkg.git
+          git -C "$RUNNER_TEMP/vcpkg" fetch --depth 1 origin "$baseline"
+          git -C "$RUNNER_TEMP/vcpkg" checkout --detach FETCH_HEAD
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          mkdir -p "$GITHUB_WORKSPACE/.vcpkg-cache"
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+          echo "VCPKG_BINARY_SOURCES=clear;files,$GITHUB_WORKSPACE/.vcpkg-cache,readwrite" >> "$GITHUB_ENV"
+
+      - name: Configure and build (Debug)
+        run: |
+          cmake --preset linux-x64-debug \
+            -DVCPKG_INSTALL_OPTIONS=--clean-after-build \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=address,undefined" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=address,undefined"
+          cmake --build --preset linux-x64-debug --parallel 2
+
+      - name: Test (Debug)
+        run: ctest --preset linux-x64-debug

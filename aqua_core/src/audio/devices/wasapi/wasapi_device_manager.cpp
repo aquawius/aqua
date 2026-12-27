@@ -2,6 +2,8 @@
 #include "aqua/logger/logger.h"
 #include "audio/public/wasapi/wasapi_audio_format.h"
 #include "audio/public/wasapi/wasapi_com.h"
+#include "audio/public/wasapi/wasapi_error.h"
+#include "audio/public/wasapi/wasapi_format.h"
 #include "audio/public/wasapi/wasapi_string.h"
 
 // clang-format off: SDK 头顺序是 load-bearing（mmdeviceapi.h 必须先于
@@ -219,6 +221,34 @@ namespace {
         }
 
         return AudioError::BackendFailed;
+    }
+
+    // 解析 endpoint id 并激活 IAudioClient（default_format 与 supports_format 共用）。
+    // 调用方必须已完成 COM 初始化并提供 enumerator；错误映射保持既有行为：
+    // 空/非法 UTF-8 id -> InvalidArgument，GetDevice 失败 -> DeviceNotFound，
+    // Activate 失败按 error_from_hresult 映射。
+    [[nodiscard]] std::expected<ComPtr<IAudioClient>, AudioError>
+    activate_audio_client(IMMDeviceEnumerator& enumerator, const AudioDeviceId& id)
+    {
+        const std::wstring wide_id = wide_from_utf8(id.value());
+        if (wide_id.empty()) {
+            return std::unexpected(AudioError::InvalidArgument);
+        }
+        IMMDevice* raw_device = nullptr;
+        const HRESULT device_hr = enumerator.GetDevice(wide_id.c_str(), &raw_device);
+        if (FAILED(device_hr) || raw_device == nullptr) {
+            return std::unexpected(AudioError::DeviceNotFound);
+        }
+        ComPtr<IMMDevice> device(raw_device);
+
+        IAudioClient* raw_client = nullptr;
+        const HRESULT activate_hr = device->Activate(
+            __uuidof(IAudioClient), CLSCTX_ALL, nullptr,
+            reinterpret_cast<void**>(&raw_client));
+        if (FAILED(activate_hr) || raw_client == nullptr) {
+            return std::unexpected(error_from_hresult(activate_hr));
+        }
+        return ComPtr<IAudioClient>(raw_client);
     }
 
 } // namespace
@@ -472,28 +502,13 @@ WasapiAudioDeviceManager::default_format(
     if (!enumerator) {
         return std::unexpected(AudioError::BackendFailed);
     }
-    const std::wstring wide_id = wide_from_utf8(resolved->id.value());
-    if (wide_id.empty()) {
-        return std::unexpected(AudioError::InvalidArgument);
+    auto client = activate_audio_client(*enumerator, resolved->id);
+    if (!client) {
+        return std::unexpected(client.error());
     }
-    IMMDevice* raw_device = nullptr;
-    const HRESULT device_hr = enumerator->GetDevice(wide_id.c_str(), &raw_device);
-    if (FAILED(device_hr) || raw_device == nullptr) {
-        return std::unexpected(AudioError::DeviceNotFound);
-    }
-    ComPtr<IMMDevice> device(raw_device);
-
-    IAudioClient* raw_client = nullptr;
-    const HRESULT activate_hr = device->Activate(
-        __uuidof(IAudioClient), CLSCTX_ALL, nullptr,
-        reinterpret_cast<void**>(&raw_client));
-    if (FAILED(activate_hr) || raw_client == nullptr) {
-        return std::unexpected(error_from_hresult(activate_hr));
-    }
-    ComPtr<IAudioClient> client(raw_client);
 
     WAVEFORMATEX* raw_mix = nullptr;
-    const HRESULT mix_hr = client->GetMixFormat(&raw_mix);
+    const HRESULT mix_hr = (*client)->GetMixFormat(&raw_mix);
     if (FAILED(mix_hr) || raw_mix == nullptr) {
         return std::unexpected(error_from_hresult(mix_hr));
     }
@@ -506,6 +521,70 @@ WasapiAudioDeviceManager::default_format(
         static_cast<int>(direction), aqua::log_quote(resolved->id.value()), format->channels,
         format->sample_rate, static_cast<int>(format->encoding));
     return *format;
+}
+
+std::expected<bool, AudioError>
+WasapiAudioDeviceManager::supports_format(
+    AudioDeviceDirection direction,
+    const AudioDeviceId& device_id,
+    const AudioFormat& format) const
+{
+    // 与采集侧 start() 的严格判定保持同一口径：只接受共享模式 S_OK（原生支持）；
+    // S_FALSE（音频引擎可重采样/声道映射到 closest match）与
+    // AUDCLNT_E_UNSUPPORTED_FORMAT 都是明确的“不支持”，返回 false。
+    // 查询无法完成（设备解析失败、COM/激活失败等）返回 AudioError，调用方不得
+    // 把它当成 false（false 只表示后端明确答复不支持）。
+    auto wave_format = make_wave_format(format);
+    if (!wave_format) {
+        return std::unexpected(AudioError::InvalidArgument);
+    }
+
+    // 复用 resolve() 的方向/设备校验与错误映射：NONE 方向 -> InvalidArgument；
+    // 空 id / 非法 UTF-8 id -> InvalidArgument；未知或方向不匹配的 id ->
+    // DeviceNotFound。此处刻意传有值 optional，不让空 id 回退到系统默认设备。
+    const auto resolved = resolve(direction, std::optional<AudioDeviceId>(device_id));
+    if (!resolved) {
+        return std::unexpected(resolved.error());
+    }
+
+    const ScopedComInitialization com;
+    if (!com.usable()) {
+        log_debug("event=device.supports_format_failed backend=wasapi reason=com_unavailable");
+        return std::unexpected(AudioError::BackendFailed);
+    }
+    auto enumerator = create_enumerator();
+    if (!enumerator) {
+        log_debug("event=device.supports_format_failed backend=wasapi reason=enumerator_create");
+        return std::unexpected(AudioError::BackendFailed);
+    }
+    auto client = activate_audio_client(*enumerator, resolved->id);
+    if (!client) {
+        log_debug_fmt("event=device.supports_format_failed backend=wasapi direction={} device=\"{}\" reason=activate error={}",
+            static_cast<int>(direction), aqua::log_quote(resolved->id.value()),
+            static_cast<int>(client.error()));
+        return std::unexpected(client.error());
+    }
+
+    WAVEFORMATEX* raw_closest = nullptr;
+    const HRESULT support_hr = (*client)->IsFormatSupported(
+        AUDCLNT_SHAREMODE_SHARED, wave_format->get(), &raw_closest);
+    // S_FALSE 时 closest match 由 COM 任务内存分配；S_OK 时为 nullptr。
+    const CoTaskPtr<WAVEFORMATEX> closest_match { raw_closest };
+    if (support_hr == S_OK) {
+        log_debug_fmt("event=device.supports_format backend=wasapi direction={} device=\"{}\" supported=true",
+            static_cast<int>(direction), aqua::log_quote(resolved->id.value()));
+        return true;
+    }
+    if (support_hr == S_FALSE || support_hr == AUDCLNT_E_UNSUPPORTED_FORMAT) {
+        log_debug_fmt("event=device.supports_format backend=wasapi direction={} device=\"{}\" supported=false err={}",
+            static_cast<int>(direction), aqua::log_quote(resolved->id.value()),
+            hresult_hex(support_hr));
+        return false;
+    }
+    log_debug_fmt("event=device.supports_format_failed backend=wasapi direction={} device=\"{}\" err={}",
+        static_cast<int>(direction), aqua::log_quote(resolved->id.value()),
+        hresult_hex(support_hr));
+    return std::unexpected(map_start_hresult(support_hr));
 }
 
 } // namespace aqua::audio::wasapi

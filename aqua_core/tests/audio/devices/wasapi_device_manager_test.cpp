@@ -12,8 +12,11 @@ namespace {
 
 using aqua::audio::AudioDevice;
 using aqua::audio::AudioDeviceDirection;
+using aqua::audio::AudioDeviceId;
 using aqua::audio::AudioDeviceManager;
+using aqua::audio::AudioEncoding;
 using aqua::audio::AudioError;
+using aqua::audio::AudioFormat;
 
 namespace {
 
@@ -294,6 +297,83 @@ TEST(WasapiAudioDeviceManagerTest, ResolvingInvalidUtf8DeviceIdIsRejected)
 
     ASSERT_FALSE(result.has_value());
     EXPECT_EQ(result.error(), AudioError::InvalidArgument);
+}
+
+TEST(WasapiAudioDeviceManagerTest, DefaultFormatIsReportedAsNativelySupported)
+{
+    auto manager = aqua::audio::create_device_manager();
+    ASSERT_NE(manager, nullptr);
+
+    for (const auto direction : { AudioDeviceDirection::INPUT, AudioDeviceDirection::OUTPUT }) {
+        const auto format = manager->default_format(direction, std::nullopt);
+        if (!format) {
+            GTEST_SKIP() << "No usable WASAPI default format for direction "
+                         << to_string(direction) << ": error=" << static_cast<int>(format.error());
+        }
+        const auto default_device = manager->default_device(direction);
+        if (!default_device) {
+            GTEST_SKIP() << "No default WASAPI device is available for direction "
+                         << to_string(direction);
+        }
+
+        const auto supported = manager->supports_format(direction, default_device->id, *format);
+        ASSERT_TRUE(supported.has_value())
+            << "supports_format failed, error=" << static_cast<int>(supported.error());
+        // 端点自己的共享模式混音格式应当被原生支持（S_OK）；引擎重采样（S_FALSE）会判 false。
+        EXPECT_TRUE(*supported);
+    }
+}
+
+TEST(WasapiAudioDeviceManagerTest, SupportsFormatRejectsInvalidInputs)
+{
+    auto manager = aqua::audio::create_device_manager();
+    ASSERT_NE(manager, nullptr);
+
+    const AudioFormat valid_format { AudioEncoding::PCM_F32LE, 2, 48000 };
+
+    const auto none_direction = manager->supports_format(
+        AudioDeviceDirection::NONE, AudioDeviceId("aqua/nonexistent/device/id"), valid_format);
+    ASSERT_FALSE(none_direction.has_value());
+    EXPECT_EQ(none_direction.error(), AudioError::InvalidArgument);
+
+    const auto invalid_format = manager->supports_format(
+        AudioDeviceDirection::OUTPUT, AudioDeviceId("aqua/nonexistent/device/id"), AudioFormat { });
+    ASSERT_FALSE(invalid_format.has_value());
+    EXPECT_EQ(invalid_format.error(), AudioError::InvalidArgument);
+
+    // 空 id 不回退到默认设备，而是沿用 resolve() 的 InvalidArgument。
+    const auto empty_device = manager->supports_format(
+        AudioDeviceDirection::OUTPUT, AudioDeviceId { }, valid_format);
+    ASSERT_FALSE(empty_device.has_value());
+    EXPECT_EQ(empty_device.error(), AudioError::InvalidArgument);
+
+    const auto unknown_device = manager->supports_format(
+        AudioDeviceDirection::OUTPUT, AudioDeviceId("aqua/nonexistent/device/id"), valid_format);
+    ASSERT_FALSE(unknown_device.has_value());
+    EXPECT_EQ(unknown_device.error(), AudioError::DeviceNotFound);
+}
+
+TEST(WasapiAudioDeviceManagerTest, UnsupportedFormatIsReportedAsFalseNotError)
+{
+    auto manager = aqua::audio::create_device_manager();
+    ASSERT_NE(manager, nullptr);
+
+    // 明显不可能的格式：只要端点存在，IsFormatSupported 应立即返回
+    // AUDCLNT_E_UNSUPPORTED_FORMAT -> false（明确不支持），而不是错误。
+    const AudioFormat absurd_format { AudioEncoding::PCM_U8, 7, 12345 };
+
+    for (const auto direction : { AudioDeviceDirection::INPUT, AudioDeviceDirection::OUTPUT }) {
+        const auto devices = manager->enumerate(direction);
+        if (devices.empty()) {
+            GTEST_SKIP() << "No WASAPI device is available for direction "
+                         << to_string(direction);
+        }
+
+        const auto supported = manager->supports_format(direction, devices.front().id, absurd_format);
+        ASSERT_TRUE(supported.has_value())
+            << "supports_format failed, error=" << static_cast<int>(supported.error());
+        EXPECT_FALSE(*supported);
+    }
 }
 
 } // namespace

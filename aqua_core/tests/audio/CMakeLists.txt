@@ -11,7 +11,6 @@ add_executable(aqua_audio_tests
         buffer/encoded_frame_queue_test.cpp
         audio_packet_sizing_test.cpp
         codec/media_codec_test.cpp
-        format/sample_rate_converter_test.cpp
         format/pcm_format_converter_test.cpp
         buffer/audio_block_ring_test.cpp
         buffer/stream_packetizer_test.cpp
@@ -33,6 +32,10 @@ target_link_libraries(aqua_audio_tests PRIVATE
         GTest::gtest_main
         Threads::Threads
 )
+if (TARGET aqua_core_capture_format)
+    target_sources(aqua_audio_tests PRIVATE format/sample_rate_converter_test.cpp)
+    target_link_libraries(aqua_audio_tests PRIVATE aqua_core_capture_format)
+endif ()
 
 include(GoogleTest)
 aqua_discover_tests(aqua_audio_tests)

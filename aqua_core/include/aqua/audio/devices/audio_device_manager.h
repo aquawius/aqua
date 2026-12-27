@@ -49,6 +49,31 @@ public:
     {
         return enumerate(direction);
     }
+
+    // 跨后端格式能力查询：后端能否在 direction 方向、对指定 device 以“精确请求
+    // 格式”启动一条流（严格原生格式，不依赖系统/引擎的隐式重采样或声道转换）。
+    // 返回值语义必须严格区分：
+    //   - true：后端能以该精确格式（encoding + channels + sample_rate 完全相等）
+    //     原生启动流；
+    //   - false：后端明确答复不支持该格式（例如 WASAPI 共享模式 IsFormatSupported
+    //     返回 S_FALSE——引擎可重采样但非原生——也归为 false）；
+    //   - 错误：查询本身无法完成（DeviceNotFound / BackendFailed / InvalidArgument /
+    //     NotSupported 等）。调用方必须区分错误与 false，不得把查询失败当成
+    //     “不支持”而静默换设备或静默降级。
+    // 设备解析/校验沿用 resolve(direction, device_id) 的映射：device_id 为空或
+    // 未知时返回对应的 InvalidArgument / DeviceNotFound，不会隐式回退到默认设备。
+    // 默认实现返回 NotSupported，表示该后端没有能力查询（如 AAudio）；调用方应把
+    // NotSupported 当作“未知/查询不可用”，不要当成 false；其它错误按查询失败传播。
+    // 该虚函数故意追加在既有虚函数之后，避免改变已有 vtable 槽位。
+    [[nodiscard]] virtual std::expected<bool, AudioError> supports_format(
+        AudioDeviceDirection direction, const AudioDeviceId& device_id,
+        const AudioFormat& format) const
+    {
+        (void)direction;
+        (void)device_id;
+        (void)format;
+        return std::unexpected(AudioError::NotSupported);
+    }
 };
 
 // 工厂：创建当前平台的设备管理器（如 WASAPI）。该平台尚未实现时返回 nullptr。

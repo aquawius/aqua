@@ -12,10 +12,10 @@ public:
     // Returns false when the format is not advertised; returns true when the
     // node did not expose parseable format capabilities. A failed PipeWire
     // query is returned as an error rather than being misreported as an
-    // unsupported format.
+    // unsupported format. Overrides AudioDeviceManager::supports_format.
     [[nodiscard]] std::expected<bool, AudioError> supports_format(
         AudioDeviceDirection direction, const AudioDeviceId& device_id,
-        const AudioFormat& format) const;
+        const AudioFormat& format) const override;
     [[nodiscard]] std::expected<AudioDevice, AudioError> resolve(
         AudioDeviceDirection direction, const std::optional<AudioDeviceId>& requested) const override;
     [[nodiscard]] std::expected<std::vector<AudioDevice>, AudioError>

@@ -44,6 +44,14 @@ TEST(ServerRuntimeDiagnosticsTest, CreatedStateSnapshotIsZeroed)
     EXPECT_EQ(snapshot.packetizer.input_blocks, 0U);
     EXPECT_EQ(snapshot.packetizer.frames_emitted, 0U);
     EXPECT_EQ(snapshot.capture.resample_dropped_frames, 0U);
+    // 未配置采集 SRC：快照字段是未知（active=false），账本 src 段不得写成 0。
+    EXPECT_FALSE(snapshot.capture.resample_active);
+    EXPECT_DOUBLE_EQ(snapshot.capture.resample_group_delay_ms, 0.0);
+    const auto* src = snapshot.ledger.find("src");
+    ASSERT_NE(src, nullptr);
+    EXPECT_FALSE(src->known);
+    EXPECT_FALSE(src->counted);
+    EXPECT_DOUBLE_EQ(snapshot.ledger.sum_ms(), 0.0);
     EXPECT_EQ(snapshot.ring.written_frames, 0U);
     EXPECT_DOUBLE_EQ(snapshot.ring.backlog_ms, 0.0);
     EXPECT_EQ(snapshot.dispatcher.frames_encoded, 0U);
@@ -86,6 +94,48 @@ TEST(ServerRuntimeDiagnosticsTest, ResampleDroppedFramesAreCountedAndPublished)
     ServerRuntimeTestAccess::record_resample_progress(*runtime, full, frame_bytes, { 100, 100 });
     ServerRuntimeTestAccess::record_resample_progress(*runtime, full, frame_bytes, { 0, 100 });
     EXPECT_EQ(runtime->take_diagnostics_snapshot().capture.resample_dropped_frames, 160U);
+}
+
+// 采集侧 SRC 配置后：快照显式暴露群延迟，账本 src 段变为已知且计入求和；
+// 它与 ep/blk 的未知状态互相独立（这里 ep/blk 仍未知，sum 只含 src）。
+TEST(ServerRuntimeDiagnosticsTest, LedgerSrcStageKnownWhenResamplerActive)
+{
+    asio::io_context io;
+    auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, make_valid_config());
+
+    const aqua::audio::SampleRateConverterConfig conv_cfg {
+        .input_rate = 44100,
+        .output_rate = 48000,
+        .channels = 2,
+        .encoding = aqua::audio::AudioEncoding::PCM_F32LE,
+        .quality = 5,
+    };
+    auto resampler = aqua::audio::SampleRateConverter::create(conv_cfg);
+    ASSERT_TRUE(resampler.has_value());
+    const double expected_delay = (*resampler)->latency_ms();
+    ASSERT_GT(expected_delay, 0.0);
+    ServerRuntimeTestAccess::set_resampler(*runtime, std::move(*resampler));
+
+    const auto snapshot = runtime->take_diagnostics_snapshot();
+    EXPECT_TRUE(snapshot.capture.resample_active);
+    EXPECT_DOUBLE_EQ(snapshot.capture.resample_group_delay_ms, expected_delay);
+
+    const auto* src = snapshot.ledger.find("src");
+    ASSERT_NE(src, nullptr);
+    EXPECT_TRUE(src->known);
+    EXPECT_TRUE(src->counted);
+    EXPECT_DOUBLE_EQ(src->ms, expected_delay);
+
+    // ep/blk 仍为未知（不参与 sum），src 是唯一已知段。
+    const auto* ep = snapshot.ledger.find("ep");
+    ASSERT_NE(ep, nullptr);
+    EXPECT_FALSE(ep->known);
+    const auto* blk = snapshot.ledger.find("blk");
+    ASSERT_NE(blk, nullptr);
+    EXPECT_FALSE(blk->known);
+    EXPECT_DOUBLE_EQ(snapshot.ledger.sum_ms(), expected_delay);
+    EXPECT_FALSE(snapshot.ledger.total_measured());
+    EXPECT_DOUBLE_EQ(snapshot.ledger.total_ms(), snapshot.ledger.sum_ms());
 }
 
 // 启动失败（绑定地址非法）后：快照状态与 state() 一致（Stopped），

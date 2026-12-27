@@ -237,7 +237,7 @@ jobs:
 
       - name: Build release
         run: |
-          cmake --preset linux-x64-release -DAQUA_BUILD_TEST=OFF -DVCPKG_MANIFEST_FEATURES=gui \
+          cmake --preset linux-x64-release -DAQUA_BUILD_TEST=OFF -DVCPKG_MANIFEST_FEATURES="gui;server" \
             '-DCMAKE_EXE_LINKER_FLAGS=-static-libstdc++ -static-libgcc' -DVCPKG_INSTALL_OPTIONS=--clean-after-build
           cmake --build --preset linux-x64-release --parallel 2
 

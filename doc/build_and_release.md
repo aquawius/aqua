@@ -48,7 +48,7 @@ export ANDROID_HOME=/实际路径/android-sdk
 | `cxxopts`                                          | CLI 参数解析            | 仅桌面 CLI/GUI；Android 不安装               |
 | `opus`                                             | Opus 编解码             | 编码/解码                                    |
 | `asio`                                             | TCP/UDP、定时器、strand | 控制面与数据面                               |
-| `speexdsp`                                         | 重采样                  | 采集 SRC / 播放速率执行                      |
+| `speexdsp`                                         | 服务端采集 SRC         | 仅 `server` feature；客户端/Android 不安装   |
 | `gtest`                                            | 测试                    | `tests` feature，`AQUA_BUILD_TEST=ON` 时需要 |
 | `imgui`（`sdl3-binding`、`sdl3-renderer-binding`） | 桌面 GUI                | `gui` feature，仅 Windows/Linux/macOS        |
 | `sdl3`                                             | 桌面 GUI 窗口/渲染      | `gui` feature，仅 Windows/Linux/macOS        |
@@ -58,16 +58,20 @@ export ANDROID_HOME=/实际路径/android-sdk
 - **没有 gRPC / protobuf / abseil 依赖。** 控制面是项目自有的 TCP 二进制协议（v1），
   `aqua_core/CMakeLists.txt` 里没有 proto 生成，也没有 `aqua_proto` target。
 - `speexdsp` 的 vcpkg port 不导出 CMake config，项目在 `aqua_core/cmake/FindSpeexDSP.cmake`
-  里自带 Find 模块；因此 `find_package(SpeexDSP REQUIRED)` 走模块模式。
+  里自带 Find 模块；因此 `find_package(SpeexDSP REQUIRED)` 走模块模式。它只被
+  `aqua_core_capture_format`（服务端 Opus 48 kHz 采集 SRC）链接，放在 manifest feature
+  `server` 中，Android client-only 构建不安装、不链接。
 - GUI 依赖独立：`imgui` / `sdl3` 只在 manifest feature `gui` 中声明，桌面 preset 的
-  `VCPKG_MANIFEST_FEATURES` 为 `tests;gui`，configure 时自动安装。 **只关 `AQUA_BUILD_GUI`
-  而不同时把 feature 关掉，vcpkg 仍会安装这两个依赖**；彻底跳过 GUI 依赖要两个开关一起传：
+  `VCPKG_MANIFEST_FEATURES` 为 `tests;gui;server`，configure 时自动安装。 **只关
+  `AQUA_BUILD_GUI` 而不同时把 feature 关掉，vcpkg 仍会安装这两个依赖**；保留服务端构建
+  时彻底跳过 GUI 依赖要两个开关一起传：
 
   ```powershell
-  cmake --preset windows-x64-debug -DAQUA_BUILD_GUI=OFF -DVCPKG_MANIFEST_FEATURES=tests
+  cmake --preset windows-x64-debug -DAQUA_BUILD_GUI=OFF -DVCPKG_MANIFEST_FEATURES="tests;server"
   ```
 
-- Android preset 把 `VCPKG_MANIFEST_FEATURES` 置空，不构建 GUI、也不需要测试依赖。
+- Android preset 把 `VCPKG_MANIFEST_FEATURES` 置空且 `AQUA_BUILD_SERVER_CORE=OFF`，不构建
+  GUI、服务端与测试依赖，因此也不会拉取 `speexdsp`。
 
 ### 2.1 vcpkg baseline
 
@@ -93,12 +97,12 @@ key，Android 交叉编译还会复用 Windows host 依赖缓存。这些是 CI 
 | `linux-x64-release`     | Ninja Multi-Config           | `x64-linux`     | Release；PipeWire；C API 默认 OFF                                                              |
 | `macos-arm64-debug`     | Ninja Multi-Config           | `arm64-osx`     | Debug；无音频后端；C API 默认 OFF                                                              |
 | `macos-arm64-release`   | Ninja Multi-Config           | `arm64-osx`     | Release；无音频后端；C API 默认 OFF                                                            |
-| `android-arm64-debug`   | Ninja                        | `arm64-android` | `arm64-v8a` / `android-28` / `c++_shared`；tests/apps OFF；C API ON；feature 置空；调试日志 ON |
+| `android-arm64-debug`   | Ninja                        | `arm64-android` | `arm64-v8a` / `android-28` / `c++_shared`；tests/apps/server OFF；C API ON；feature 置空；调试日志 ON |
 | `android-arm64-release` | Ninja                        | `arm64-android` | 同上，调试日志 OFF                                                                             |
 
 `base`（隐藏）统一设置：`binaryDir = cmake_build/${presetName}`、vcpkg toolchain、 C++23、`AQUA_BUILD_TEST=ON`、
 `CMAKE_EXPORT_COMPILE_COMMANDS=ON`、
-`VCPKG_FEATURE_FLAGS=manifests`、`VCPKG_MANIFEST_FEATURES=tests;gui`。
+`VCPKG_FEATURE_FLAGS=manifests`、`VCPKG_MANIFEST_FEATURES=tests;gui;server`。
 
 `test preset` 只有 Windows / Linux / macOS 的 Debug/Release 共 **6** 个； **Android 没有 test preset**。Android 两个
 preset 也没有 `condition`，在任何主机上都可见，但实际依赖
@@ -395,7 +399,9 @@ Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上�
 
 ### 7.1 CI（`.github/workflows/ci.yml`）
 
-- 触发方式：**手动 `workflow_dispatch`**，输入 `target` 为 `windows` / `linux` / `android` / `all`。不随 push/PR 自动运行。
+- 触发方式：push/PR 到 `master` 自动运行全部 job；也可手动
+  `workflow_dispatch`（忽略 `doc/**`、`README*` 的变更），输入 `target` 为
+  `windows` / `linux` / `android` / `sanitize` / `all`。
 - Windows job（`windows-2025-vs2026`）：Debug 与 Release 各 configure → build → `ctest`； vcpkg host 依赖只装一次，第二个配置复用缓存。产物是运行时
   artifact（默认保留 7 天），不是 GitHub Release。
 - Android job：构建两种配置的 native 库（`build_android.ps1 -CleanVcpkg`），再
@@ -403,6 +409,8 @@ Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上�
   天）。
 - Linux job 在 Ubuntu 24.04 构建 Debug 和 Release、分别运行 `ctest --preset linux-x64-{debug,release}` 并上传产品二进制；
   CI 环境通常没有 PipeWire 会话，`aqua_pipewire_tests` 中的真实会话用例会 SKIP。Android job 不跑 ctest。
+- Linux sanitize job 用 `-fsanitize=address,undefined` 构建 Debug 并运行全量 `ctest`；当前关闭 LeakSanitizer
+  （第三方/平台退出期资源噪声），聚焦 UAF/OOB/UB。
 - Windows preset 为运行时产物设置配置专用目录，CI 与本地都输出到对应构建树的 `bin/`；CI 另用
   `-DVCPKG_APPLOCAL_DEPS=ON` 将运行时依赖 DLL 放在 exe 旁边。
 - CI 的 `cmake --build --preset ... --parallel` 与 `ctest --preset ...` 和本地 preset 命令一致；差异只在生成器版本、缓存与输出目录覆盖。

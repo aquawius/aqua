@@ -346,5 +346,23 @@ namespace {
         EXPECT_EQ(format_device_ids({ AudioDeviceId("a"), AudioDeviceId("b") }), "[a, b]");
     }
 
+    // ---- 设备格式能力查询（基类默认语义）----
+
+    TEST(DeviceSetPollerTest, BaseSupportsFormatDefaultsToNotSupported)
+    {
+        // StubDeviceManager 没有 override supports_format：基类默认必须返回
+        // NotSupported（查询不可用），而不是 false（后端明确答复不支持）。
+        // 调用方据此区分“后端没有能力查询”与“后端明确不支持”，前者不应
+        // 触发换设备/拒绝启动。
+        StubDeviceManager devices;
+        const AudioDeviceManager& manager = devices;
+        const auto result = manager.supports_format(
+            AudioDeviceDirection::INPUT, AudioDeviceId("a"),
+            AudioFormat { AudioEncoding::PCM_F32LE, 2, 48000 });
+
+        ASSERT_FALSE(result.has_value());
+        EXPECT_EQ(result.error(), AudioError::NotSupported);
+    }
+
 } // namespace
 } // namespace aqua::audio

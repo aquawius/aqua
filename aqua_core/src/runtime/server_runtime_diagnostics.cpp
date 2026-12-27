@@ -92,6 +92,10 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
     snapshot.capture.timeline_skipped_frames = timeline_.skipped_frames();
     snapshot.capture.resample_dropped_frames
         = resample_short_consumed_.load(std::memory_order_relaxed);
+    // resampler_/resample_latency_ms_ 只在 start_impl() 内写且持 lifecycle_mutex_；
+    // 本方法已持同一把锁，读取安全（未 start / 无 SRC 时 resampler_ 为空）。
+    snapshot.capture.resample_active = resampler_ != nullptr;
+    snapshot.capture.resample_group_delay_ms = resampler_ != nullptr ? resample_latency_ms_ : 0.0;
 
     if (block_ring_.has_value()) {
         snapshot.ring.written_frames = block_ring_->written_frames();
@@ -121,9 +125,9 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
         snapshot.dispatcher.encode_p99_us = enc.p99_us;
         snapshot.dispatcher.encode_max_us = enc.max_us;
         // ---- 延迟账本----
-        // 采集块首样本 → 写环（blk）→ 环积压（lag）→ 编码（enc）。服务端没有独立
-        // 的总延迟测量，所以 total 只是各段之和：账本可读，但不是校验。端到端的
-        // 校验在客户端（e2e 是独立测量值）。
+        // 采集端点缓冲（ep）→ 采集 SRC 群延迟（src）→ 采集块首样本 → 写环（blk）→
+        // 环积压（lag）→ 编码（enc）。服务端没有独立的总延迟测量，所以 total 只是
+        // 各段之和：账本可读，但不是校验。端到端的校验在客户端（e2e 是独立测量值）。
         auto& ledger = snapshot.ledger;
         ledger.clear();
         // 采集端点缓冲：WASAPI 共享模式端点里等待被读走的音频，属于采集侧
@@ -134,6 +138,13 @@ aqua::diagnostics::ServerDiagnosticsSnapshot ServerRuntime::take_diagnostics_sna
             ledger.add("ep", snapshot.capture.endpoint_buffer_frames * 1000.0 / snapshot.capture_format.sample_rate);
         } else {
             ledger.add_unknown("ep");
+        }
+        // 采集侧 SRC 群延迟：配置了转换器才计入求和；没有 SRC 时是"不适用"，
+        // 不能写 0（否则 un_ms 会假性变小）。
+        if (snapshot.capture.resample_active) {
+            ledger.add("src", snapshot.capture.resample_group_delay_ms);
+        } else {
+            ledger.add_unknown("src");
         }
         // 块龄没有样本时是"不知道"，不是"零延迟"：渲染成 —，且不计入求和。
         if (age.samples > 0) {

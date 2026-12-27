@@ -14,7 +14,7 @@
         "AQUA_BUILD_TEST": "ON",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "VCPKG_FEATURE_FLAGS": "manifests",
-        "VCPKG_MANIFEST_FEATURES": "tests;gui"
+        "VCPKG_MANIFEST_FEATURES": "tests;gui;server"
       }
     },
     {
@@ -85,6 +85,7 @@
         "AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG": "ON",
         "AQUA_BUILD_TEST": "OFF",
         "AQUA_BUILD_APPS": "OFF",
+        "AQUA_BUILD_SERVER_CORE": "OFF",
         "AQUA_BUILD_C_API": "ON",
         "VCPKG_MANIFEST_FEATURES": ""
       }
@@ -107,6 +108,7 @@
         "AQUA_CLIENT_PLAYOUT_TARGET_DEBUG_LOG": "OFF",
         "AQUA_BUILD_TEST": "OFF",
         "AQUA_BUILD_APPS": "OFF",
+        "AQUA_BUILD_SERVER_CORE": "OFF",
         "AQUA_BUILD_C_API": "ON",
         "VCPKG_MANIFEST_FEATURES": ""
       }

@@ -9,11 +9,16 @@
       "platform": "(windows | linux | osx)"
     },
     "opus",
-    "asio",
-    "speexdsp"
+    "asio"
   ],
   "default-features": [],
   "features": {
+    "server": {
+      "description": "Build the server capture core (SpeexDSP sample-rate conversion)",
+      "dependencies": [
+        "speexdsp"
+      ]
+    },
     "tests": {
       "description": "Build tests (GoogleTest)",
       "dependencies": [

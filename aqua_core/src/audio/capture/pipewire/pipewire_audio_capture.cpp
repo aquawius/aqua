@@ -1,7 +1,6 @@
 #include "audio/capture/pipewire/pipewire_audio_capture.h"
 
 #include "audio/devices/pipewire/pipewire_common.h"
-#include "audio/devices/pipewire/pipewire_device_manager.h"
 #include "aqua/audio/devices/audio_device_manager.h"
 #include "aqua/logger/logger.h"
 #include "aqua/util/steady_time.h"
@@ -82,11 +81,17 @@ std::expected<void, AudioError> PipeWireAudioCapture::start(
     }
     if (!requested->is_valid()) return std::unexpected(AudioError::InvalidArgument);
     if (!to_spa_format(requested->encoding)) return std::unexpected(AudioError::FormatUnsupported);
-    if (const auto* pipewire_manager
-        = dynamic_cast<const PipeWireAudioDeviceManager*>(&device_manager_)) {
-        const auto supported = pipewire_manager->supports_format(direction, resolved->id, *requested);
-        if (!supported) return std::unexpected(supported.error());
-        if (!*supported) {
+    // 统一走基类能力查询，不再 dynamic_cast 到具体 PipeWireAudioDeviceManager。
+    {
+        const auto supported = device_manager_.supports_format(direction, resolved->id, *requested);
+        if (!supported) {
+            // 基类默认返回 NotSupported（后端无能力查询，例如测试 stub）：按“未知”
+            // 处理并继续，保持与非 PipeWire manager 既有的放行语义；真实 PipeWire
+            // 的查询失败（DeviceNotFound / BackendFailed 等）仍按错误传播。
+            if (supported.error() != AudioError::NotSupported) return std::unexpected(supported.error());
+            log_debug_fmt("event=capture.format_query_unavailable backend=pipewire device=\"{}\"",
+                aqua::log_quote(resolved->id.value()));
+        } else if (!*supported) {
             log_warn_fmt("event=capture.start_rejected backend=pipewire reason=format_unsupported device=\"{}\" encoding={} channels={} sample_rate_hz={}",
                 aqua::log_quote(resolved->id.value()), static_cast<int>(requested->encoding),
                 requested->channels, requested->sample_rate);

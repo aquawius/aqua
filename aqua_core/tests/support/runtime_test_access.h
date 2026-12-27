@@ -23,6 +23,14 @@ public:
         runtime.test_playback_ = std::move(playback);
     }
 
+    // 直接把 PlaybackManager 装进运行槽（不经过 start）：诊断快照测试用它让
+    // playback_->stream_info()（例如 engine_resampling）在无设备/无网络下可见。
+    static void set_active_playback(ClientRuntime& runtime,
+        std::unique_ptr<audio::PlaybackManager> playback) noexcept
+    {
+        runtime.playback_ = std::move(playback);
+    }
+
     [[nodiscard]] static audio::PlayoutController* playout_controller(
         ClientRuntime& runtime) noexcept
     {
@@ -106,6 +114,14 @@ public:
         audio::SampleRateConverter::Progress progress) noexcept
     {
         runtime.record_resample_progress(input, input_frame_bytes, progress);
+    }
+
+    // 注入采集 SRC（诊断账本 src 段）：与 start_impl() 一致地同步写入群延迟。
+    static void set_resampler(ServerRuntime& runtime,
+        std::unique_ptr<audio::SampleRateConverter> resampler) noexcept
+    {
+        runtime.resampler_ = std::move(resampler);
+        runtime.resample_latency_ms_ = runtime.resampler_ ? runtime.resampler_->latency_ms() : 0.0;
     }
 
     using ReapState = ServerRuntime::ReapState;

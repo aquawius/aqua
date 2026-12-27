@@ -114,6 +114,55 @@ TEST(SnapshotViewDiagnosticFormatTest, ClientAndServerStateRenderSchemaV1)
 // capture 1s 行必须渲染时间线空洞（此前只有快照字段，1s 行看不到）：
 // timeline_gap_ms = CaptureTimeline 按 QPC 补进时间戳的空洞时长；
 // timeline_skipped_frames = 同一事件跳过的采样帧数。与 resume_gap_frames 不同源，不能相加。
+// 采集侧 SRC 字段：未配置时群延迟渲染为 —（未知不是 0）；配置后按 3 位小数渲染。
+TEST(SnapshotViewServerTest, CaptureBlockRendersResampleGroupDelay)
+{
+    ServerDiagnosticsSnapshot s { };
+    ServerSnapshotView view(AudioCaptureSource::INPUT_DEVICE);
+    auto block = view.render_capture(s);
+    EXPECT_NE(block.find("resample_active=false resample_group_delay_ms=—"), std::string::npos)
+        << block;
+
+    s.capture.resample_active = true;
+    s.capture.resample_group_delay_ms = 1.234;
+    block = view.render_capture(s);
+    EXPECT_NE(block.find("resample_active=true resample_group_delay_ms=1.234"), std::string::npos)
+        << block;
+}
+
+// 账本渲染：未埋点段（add_unknown）渲染为 — 且不计入 sum；已知段正常求和。
+TEST(SnapshotViewServerTest, LedgerRendersSrcStageUnknownAndKnown)
+{
+    ServerDiagnosticsSnapshot s { };
+    ServerSnapshotView view(AudioCaptureSource::INPUT_DEVICE);
+    s.ledger.add("ep", 4.0);
+    s.ledger.add_unknown("src");
+    const auto unknown_block = view.render_ledger(s);
+    EXPECT_NE(unknown_block.find("src_ms*=—"), std::string::npos) << unknown_block;
+    EXPECT_NE(unknown_block.find("sum_ms=4.00"), std::string::npos) << unknown_block;
+
+    s.ledger.clear();
+    s.ledger.add("ep", 4.0);
+    s.ledger.add("src", 1.5);
+    const auto known_block = view.render_ledger(s);
+    EXPECT_NE(known_block.find("src_ms=1.50"), std::string::npos) << known_block;
+    EXPECT_NE(known_block.find("sum_ms=5.50"), std::string::npos) << known_block;
+}
+
+// 客户端账本：engine_resampling 时追加的 os_src 未知段渲染为 — 且不参与求和。
+TEST(SnapshotViewClientTest, LedgerRendersUnknownOsSrcWithoutCounting)
+{
+    ClientDiagnosticsSnapshot s { };
+    ClientSnapshotView view;
+    s.ledger.add_info("dec", 1.0);
+    s.ledger.add("store", 2.0);
+    s.ledger.add("ep", 3.0);
+    s.ledger.add_unknown("os_src");
+    const auto block = view.render_ledger(s);
+    EXPECT_NE(block.find("os_src_ms*=—"), std::string::npos) << block;
+    EXPECT_NE(block.find("sum_ms=5.00"), std::string::npos) << block;
+}
+
 TEST(SnapshotViewServerTest, CaptureBlockRendersTimelineGaps)
 {
     ServerDiagnosticsSnapshot s { };

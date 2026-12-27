@@ -1,6 +1,6 @@
 # aqua_core 构建脚本（自包含的核心库）。
 #
-# 产出窄静态库：foundation / media / session / net / devices / diagnostics。
+# 产出窄静态库：foundation / media / capture_format / session / net / devices / diagnostics。
 # aqua_core_base 保留为 INTERFACE 兼容门面；server/client 只编入各自音频路径。
 # aqua_core_contracts 统一传播公共头与生成版本头。
 #
@@ -21,7 +21,10 @@ find_package(asio CONFIG REQUIRED)
 find_package(Opus CONFIG REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 # speexdsp 没有 CMake config 包（只有头文件 + 库 + pkgconfig），走项目自带的 Find 模块。
-find_package(SpeexDSP REQUIRED)
+# 只服务端采集的 Opus 48k 采样率转换需要它；client-only / Android 预设不安装、不链接。
+if (AQUA_BUILD_SERVER_CORE OR AQUA_BUILD_TEST)
+    find_package(SpeexDSP REQUIRED)
+endif ()
 
 # ---- 控制面：自有 TCP 协议（net/control/），不再依赖 gRPC / protobuf ----
 
@@ -164,18 +167,28 @@ if (WIN32)
     target_link_libraries(aqua_core_foundation PRIVATE iphlpapi ws2_32)
 endif ()
 
-# ---- Media：编解码、块环、切分与重采样 ----
+# ---- Media：编解码、块环、切分与格式转换 ----
 add_library(aqua_core_media STATIC
         src/audio/codec/media_codec.cpp
         src/audio/buffer/audio_block_ring.cpp
         src/audio/buffer/stream_packetizer.cpp
-        src/audio/format/sample_rate_converter.cpp
         src/audio/format/pcm_format_converter.cpp
 )
 target_link_libraries(aqua_core_media
         PUBLIC aqua_core_media_headers
-        PRIVATE aqua_core_foundation Opus::opus SpeexDSP::speexdsp
+        PRIVATE aqua_core_foundation Opus::opus
 )
+
+# ---- Capture format：服务端 Opus 48k 采样率转换（唯一 SpeexDSP 消费者）----
+if (TARGET SpeexDSP::speexdsp)
+    add_library(aqua_core_capture_format STATIC
+            src/audio/format/sample_rate_converter.cpp
+    )
+    target_link_libraries(aqua_core_capture_format
+            PUBLIC aqua_core_audio_base_headers
+            PRIVATE aqua_core_foundation SpeexDSP::speexdsp
+    )
+endif ()
 
 # ---- Session：会话身份、状态与流配置 ----
 add_library(aqua_core_session STATIC
@@ -304,6 +317,9 @@ if (AQUA_BUILD_SERVER_CORE)
             aqua_core_devices
             aqua_core_diagnostics
     )
+    if (TARGET aqua_core_capture_format)
+        target_link_libraries(aqua_server_core PUBLIC aqua_core_capture_format)
+    endif ()
 endif ()
 
 # ---- 客户端核心（音频汇：UDP 接收 -> 回放；开关 AQUA_BUILD_CLIENT_CORE）----
@@ -362,7 +378,7 @@ if (AQUA_BUILD_CLIENT_CORE)
 endif ()
 
 # ---- 公共编译设置（核心实现目标共用）----
-foreach (core_target IN ITEMS aqua_core_foundation aqua_core_media aqua_core_session aqua_core_net aqua_core_devices aqua_core_diagnostics aqua_server_core aqua_client_core)
+foreach (core_target IN ITEMS aqua_core_foundation aqua_core_media aqua_core_capture_format aqua_core_session aqua_core_net aqua_core_devices aqua_core_diagnostics aqua_server_core aqua_client_core)
     if (NOT TARGET ${core_target})
         continue()
     endif ()

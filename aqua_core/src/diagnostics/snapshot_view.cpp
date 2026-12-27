@@ -87,6 +87,10 @@ std::string ServerSnapshotView::render_capture(const ServerDiagnosticsSnapshot& 
 {
     const auto& c = s.capture;
     FieldBlock b;
+    // 采集 SRC 未配置时群延迟是"未知"而不是 0（与账本 src 段同源）。
+    const std::string resample_delay = c.resample_active
+        ? std::format("{:.3f}", c.resample_group_delay_ms)
+        : std::string("—");
     b.rate("audio_events", cap_audio_events_, c.audio_events)
         .rate("packet_queries", cap_packet_queries_, c.packet_queries)
         .rate("packet_empty", cap_packet_empty_, c.packet_empty)
@@ -112,6 +116,9 @@ std::string ServerSnapshotView::render_capture(const ServerDiagnosticsSnapshot& 
         .field("timeline_gap_ms", c.last_timeline_gap_ms, 1)
         .field("timeline_skipped_frames", c.timeline_skipped_frames)
         .field("resample_dropped_frames", c.resample_dropped_frames)
+        // 采集侧 SRC：group_delay 是 capture_format → audio_format 的转换群延迟。
+        .field("resample_active", c.resample_active)
+        .field("resample_group_delay_ms", resample_delay)
         // WASAPI clock probe: endpoints are valid only within the same generation/epoch.
         .field("stream_generation", c.stream_generation)
         .field("position_epoch", c.position_epoch)

@@ -331,8 +331,8 @@ bash aqua_app/aqua_android/build_android.sh
 `libc++_shared.so` 到 `app/src/main/jniLibs/arm64-v8a/`。
 
 - preset 关键值：`arm64-v8a`、`android-28`、`c++_shared`、Ninja、`arm64-android` triplet、
-  `AQUA_BUILD_TEST=OFF`、`AQUA_BUILD_APPS=OFF`、`AQUA_BUILD_C_API=ON`、
-  `VCPKG_MANIFEST_FEATURES=""`。
+  `AQUA_BUILD_TEST=OFF`、`AQUA_BUILD_APPS=OFF`、`AQUA_BUILD_SERVER_CORE=OFF`、`AQUA_BUILD_C_API=ON`、
+  `VCPKG_MANIFEST_FEATURES=""`（不安装服务端 `speexdsp`、GUI 与测试依赖）。
 - NDK 版本不在脚本/preset 里硬编码；由 `ANDROID_NDK_HOME` 决定。PowerShell 脚本使用 Windows prebuilt
   `windows-x86_64`；shell 脚本自动探测 `linux-x86_64` / `darwin-x86_64` / `darwin-arm64`
   （可用 `ANDROID_NDK_HOST_TAG` 覆盖）。
@@ -366,7 +366,7 @@ cd aqua_app/aqua_android
   `app/build/outputs/mapping/release/mapping.txt`。mapping 与未 strip 的
   `cmake_build/android-arm64-release/bin/libaqua.so` 仅作为受限 Actions artifact 上传，不进入公开
   Release；完整发布规则见 [build_and_release.md](build_and_release.md) §7.2。
-- CI 有手动 dispatch 的 Android job（构建两种 native 配置 + 两个 APK）；checkout 没有 keystore，release APK 是 debug-signed。
+- CI 的 Android job（构建两种 native 配置 + 两个 APK）随 push/PR 自动运行，也可手动 dispatch；checkout 没有 keystore，release APK 是 debug-signed。
 
 ### 6.3 测试边界
 

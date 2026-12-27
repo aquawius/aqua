@@ -81,6 +81,10 @@ struct ServerDiagnosticsSnapshot {
         std::uint64_t timeline_skipped_frames = 0;
         // 重采样器未整块消费的采集输入帧；正常为 0，非 0 表示输出 scratch 跟不上块大小。
         std::uint64_t resample_dropped_frames = 0;
+        // 采集侧 SRC（capture_format → audio_format）群延迟（ms）：resample_active=false
+        // 表示本会话未配置 SRC（未知，不是 0 延迟），渲染为 —；与账本 src 段同源。
+        bool resample_active = false;
+        double resample_group_delay_ms = 0.0;
 
         // ---- 吞吐量（callbacks 只知道"几次"，不知道"多少帧"；仅真实 packet）----
         std::uint64_t captured_frames = 0;
@@ -267,9 +271,9 @@ struct ServerDiagnosticsSnapshot {
     } session;
 
     // ---- 延迟账本----
-    // 采集块首样本 → 写环（blk）→ 环积压（lag）→ 编码（enc）。服务端没有独立的
-    // 总延迟测量，所以 total = 各段之和（`total_measured=false`），账本可读但不能
-    // 当校验；端到端的校验在客户端。
+    // 采集端点缓冲（ep）→ 采集 SRC 群延迟（src）→ 采集块首样本 → 写环（blk）→
+    // 环积压（lag）→ 编码（enc）。服务端没有独立的总延迟测量，所以 total = 各段
+    // 之和（`total_measured=false`），账本可读但不能当校验；端到端的校验在客户端。
     LatencyLedger ledger;
 };
 

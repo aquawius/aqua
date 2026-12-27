@@ -33,14 +33,22 @@ Fatal，播放侧要求降级到系统默认。这个差异由 `RouteLossAction`
   **不持久化**。
 - `AudioDevice` = `id + name + direction + is_default`，不持有任何平台对象或音频流。
 - `AudioDeviceDirection` = `INPUT` / `OUTPUT`；`NONE` 只是未初始化哨兵，枚举/解析不会返回它。
-- `AudioDeviceManager` 只做四件事：`enumerate(direction)`、`default_device(direction)`、
-  `default_format(direction, requested)`、`resolve(direction, requested)`。它不持有音频流，不触碰实时线程。
+- `AudioDeviceManager` 对外提供五类查询：`enumerate(direction)`、`default_device(direction)`、
+  `default_format(direction, requested)`、`resolve(direction, requested)`、
+  `supports_format(direction, device_id, format)`（另有控制面用的 `enumerate_checked()`）。它不持有音频流，不触碰实时线程。
 - `requested == nullopt` 表示“由当前平台选择该方向的默认设备”。
+- `supports_format` 是跨后端的格式能力查询，语义固定为严格原生格式：
+    - `true`：后端能在该方向以**精确请求格式**（encoding + channels + sample_rate 完全相等）启动流，不依赖系统/引擎的隐式重采样或声道转换；
+    - `false`：后端明确答复不支持该格式（WASAPI 的 S_FALSE 引擎重采样也算 false）；
+    - 返回 `AudioError`：查询本身无法完成（`InvalidArgument` / `DeviceNotFound` / `BackendFailed` / `NotSupported` 等）。调用方**必须区分错误与 false**，不得把查询失败当成“不支持”而静默换设备或降级。
+    - `device_id` 必须是具体端点 id：空 id / 未知 id 沿 `resolve()` 的映射返回 `InvalidArgument` / `DeviceNotFound`，不会隐式回退到默认设备。
+    - 基类默认实现返回 `std::unexpected(AudioError::NotSupported)`，表示该后端没有能力查询（目前为 AAudio）；调用方应把 `NotSupported` 当作“未知/查询不可用”，其余错误按查询失败传播。该默认值保证历史 mock/stub（只实现必需虚函数）无需改动即可编译且行为不变。
 
 ### 2.2 Windows（WASAPI）
 
 - 枚举/默认设备走 `IMMDeviceEnumerator`；`resolve` 会把显式 id 转成 `IMMDevice` 并校验方向。
 - `default_format` 返回端点的 shared-mode **混音格式**（`GetMixFormat`）对应的 `AudioFormat`。它不启动音频流，仅用于启动期格式探测与诊断。
+- `supports_format` 复用 `resolve()` 解析设备，激活 `IAudioClient` 后调用 `IsFormatSupported(AUDCLNT_SHAREMODE_SHARED, ...)` 做严格判断：只有 `S_OK` 返回 `true`；`S_FALSE`（引擎可用 closest match 重采样）与 `AUDCLNT_E_UNSUPPORTED_FORMAT` 返回 `false`；方向/格式非法返回 `InvalidArgument`，空/未知设备沿用 `resolve()` 的 `InvalidArgument`/`DeviceNotFound`，其余 HRESULT（COM/激活/查询失败）按 `wasapi_error.h` 映射返回 `AudioError`。
 - 设备 id 是 WASAPI endpoint id；控制面使用 `enumerate_checked()`，COM 初始化、enumerator 创建、`EnumAudioEndpoints` 或
   `GetCount` 失败返回 `AudioError`，按“本次无信息”处理；成功返回的零设备列表仍是有效空集。`enumerate()`
   保留给展示/CLI，失败时返回空列表。
@@ -55,6 +63,7 @@ Fatal，播放侧要求降级到系统默认。这个差异由 `RouteLossAction`
   只接受这种格式；其它格式返回 `DeviceNotFound`。`-1`（`AAUDIO_UNSPECIFIED`）不得作为钉住 id。
 - 设备发现/变更通知留在 Kotlin 层（`AudioManager.getDevices()`），core 不建 native 设备注册表； Kotlin 经 C API/JNI
   把当前输出设备快照推给 `ClientRuntime::notify_devices_changed`。
+- `supports_format` 不 override，沿用基类默认的 `NotSupported`：AAudio 不暴露端点格式查询，系统 SRC 也不可预判，调用方不得把它当成 `false`。
 - AAudio 的 `setDeviceId` 只对外接 USB/蓝牙等设备可靠；内建设备的路由可能仍由平台策略决定（见 §9）。
 
 ### 2.4 Linux（PipeWire）
@@ -66,6 +75,7 @@ Fatal，播放侧要求降级到系统默认。这个差异由 `RouteLossAction`
   不再硬编码；节点未暴露可解析能力时回退 `F32/2ch/48k` 并告警，PipeWire 会话查询失败则返回错误。
 - 采集严格校验请求格式是否在 `EnumFormat` 支持集合内，不支持返回 `FormatUnsupported`；流设
   `stream.dont-remix=true`。节点未暴露可解析能力时按兜底格式允许通过。
+- `supports_format` override 基类接口，按节点 `SPA_PARAM_EnumFormat` 做严格原生检查（节点未暴露可解析能力时返回 `true` 保持 best-effort）；查询失败（`BackendFailed`/`PermissionDenied` 等）按 `AudioError` 传播。采集启动经基类 `AudioDeviceManager::supports_format` 调用，不再 `dynamic_cast` 到具体管理器；若结果为 `NotSupported`（非 PipeWire 的 stub/mock 管理器），按“查询不可用/未知”放行并继续，其余错误与 `false` 语义保持原样。
 - 播放按会话格式打开，由 PipeWire graph 做必要转换；不要求设备原生格式。
 - 后端只做单条流：启动时把解析出的端点通过 `target.object + node.dont-fallback + node.dont-reconnect` 绑定
   （跟随系统时绑定启动时解析到的当前默认），丢失即后端失败；后续跟随默认变化与回退由 CaptureManager /

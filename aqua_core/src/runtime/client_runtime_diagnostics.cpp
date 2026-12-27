@@ -348,6 +348,11 @@ aqua::diagnostics::ClientDiagnosticsSnapshot ClientRuntime::take_diagnostics_sna
             const double age_ms = po.playout_age_ms;
             ledger.add("store", std::max(0.0, age_ms - decode_ms));
             ledger.add("ep", endpoint_ms);
+            // 端点混音格式与请求格式不同 ⇒ 引擎/系统 SRC 在线路里，但它的群延迟
+            // 无法从后端测到：显式标未知段（渲染 —，不参与求和；未知不能当 0）。
+            if (se.engine_resampling) {
+                ledger.add_unknown("os_src");
+            }
             // e2e 与这些段来自同一组派生值，不是独立总延迟测量；保留默认
             // total_measured=false，让 tot=sum，避免恒成立的“校验”掩盖漏埋点。
         }

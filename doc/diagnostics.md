@@ -253,7 +253,7 @@ stream: backend sample_rate_hz channels performance_mode frames_per_burst
         output_buffering_frames endpoint_latency_ns clock_position_ticks
         clock_frequency_hz remote_sample_rate_hz remote_channels remote_encoding
         remote_bitrate_kbps remote_frames
-led:    dec_ms* store_ms ep_ms sum_ms tot_ms un_ms
+led:    dec_ms* store_ms ep_ms [os_src_ms*=—] sum_ms tot_ms un_ms
 ```
 
 渲染键大多与快照成员同名；`po` 的完整键表在 §4。数值字段的单位只在键上（`_ms` / `_us` / `_hz` / `_pkts` / `_frames` /
@@ -273,6 +273,7 @@ led:    dec_ms* store_ms ep_ms sum_ms tot_ms un_ms
 | 事件饥饿        | `quiescent_events`、`quiescent_ms`、`state`、`current_quiescent_ms`、`max_quiescent_ms`                                                                                                                                                 |
 | 时间线缺口      | `last_resume_gap_frames`、`last_timeline_gap_ms`、`timeline_skipped_frames`                                                                                                                                                             |
 | 重采样丢弃      | `resample_dropped_frames`（采集输入帧；覆盖位深归一化与重采样未整块消费；正常为 0，控制线程按 5 秒节流告警）                                                                                                                                                              |
+| 采集侧 SRC      | `resample_active`、`resample_group_delay_ms`（capture_format → audio_format 的 SRC 群延迟，ms；`resample_active=false` = 本会话未配置 SRC，渲染为 `—` 而非 0，与账本 `src` 段同源）                                                                                          |
 | 吞吐            | `captured_frames`、`captured_bytes`                                                                                                                                                                                                     |
 | packet 形状     | `packet_frames_last`、`packet_frames_min`、`packet_frames_max`                                                                                                                                                                          |
 | 端点几何        | `endpoint_buffer_frames`、`stream_generation`、`position_epoch`、`pos_valid`、`position_invalid_events`                                                                                                                                 |
@@ -349,6 +350,7 @@ capture: audio_events packet_queries packet_empty packets_ready get_buffer_ok
          captured_bytes endpoint_buffer_frames stale_events stale_state_events
          discontinuity_events position_invalid_events resume_gap_frames
          timeline_gap_ms timeline_skipped_frames resample_dropped_frames
+         resample_active resample_group_delay_ms
          stream_generation position_epoch
          position_valid device_position_frames qpc_ns position_frames steady_ns
 pktz:    input_blocks input_bytes frames_emitted unaligned_blocks
@@ -365,7 +367,7 @@ net:     served rx_pkts rx_bytes rx_errors rx_unreachable tx_pkts tx_bytes tx_er
           v6_heartbeat_received]
 sess:    active created connected refreshed removed expired removed_by_clear
          activity_count activity_oldest_ms activity_newest_ms oldest_session_age_ms
-led:     ep_ms blk_ms lag_ms enc_ms sum_ms tot_ms un_ms
+led:     ep_ms src_ms blk_ms lag_ms enc_ms sum_ms tot_ms un_ms
 ```
 
 `audio.captured_frames_total` 是累计采集帧（仪表），`capture.captured_frames` 是同一计数的 `T/D/R`
@@ -470,7 +472,7 @@ Client diag: state{state=running route=follow_system switch_outcome=none switch_
 `tot_ms = sum_ms`、`un_ms = 0`，但 `total_measured=false`，不能据此证明没有漏埋点。
 
 ```text
-led{dec_ms*=0.87 store_ms=16.3 ep_ms=4.2 sum_ms=21.4 tot_ms=21.6 un_ms=+0.2}
+led{dec_ms*=0.87 store_ms=16.3 ep_ms=4.2 os_src_ms*=— sum_ms=21.4 tot_ms=21.6 un_ms=+0.2}
 ```
 
 | 记号            | 含义                                                                            |
@@ -482,12 +484,19 @@ led{dec_ms*=0.87 store_ms=16.3 ep_ms=4.2 sum_ms=21.4 tot_ms=21.6 un_ms=+0.2}
 | `tot_ms`        | 独立测量的总延迟；没有独立测量时等于 `sum_ms`                                   |
 | `un_ms`         | `tot_ms − sum_ms`；仅在 `total_measured=true` 时有校验意义，偏大 = 有环节没记账 |
 
-- **Client**：`dec_ms*`（解码，参考值）+ `store_ms`（存店等待）+ `ep_ms`（端点缓冲）。当前 `e2e_ms` 与这些段来自同一组
+- **Client**：`dec_ms*`（解码，参考值）+ `store_ms`（存店等待）+ `ep_ms`（端点缓冲）。
+  `stream_ex.engine_resampling=true`（端点混音格式 ≠ 请求格式 ⇒ 系统/引擎 SRC 在线路里）时追加未知段
+  `os_src_ms*=—`：它的群延迟测不到，用 `add_unknown` 标注，**不参与求和**，`sum_ms`/`tot_ms` 不变；
+  `engine_resampling=false` 时不出现该段（路径里没有系统 SRC）。C API ledger 仍是固定 7 字段，不因未知段改变。
+  当前 `e2e_ms` 与这些段来自同一组
   age/endpoint 派生值，不是独立测量，因此
   `tot_ms = sum_ms`、`total_measured=false`；`e2e_ms` 仍单独展示，但账本不能当交叉校验。
-- **Server**：`ep_ms`（采集端点缓冲，WASAPI 设备格式折算）+ `blk_ms`（采集块首样本 → 写环）+
-  `lag_ms`（环积压）+ `enc_ms`（编码均耗时）。服务端没有独立总延迟测量，`tot_ms = sum_ms`，账本可读但不能当校验；端到端校验在客户端。
-  `blk_ms` 没有样本时渲染 `—`，不是 0；采集端点缓冲不可用时 `ep_ms` 同样为 `—`。
+- **Server**：`ep_ms`（采集端点缓冲，WASAPI 设备格式折算）+ `src_ms`（采集侧 SRC 群延迟，来自
+  `resample_latency_ms_`，仅配置了 SRC 时计入求和；未配置时 `add_unknown` 渲染 `src_ms*=—`）+ `blk_ms`
+  （采集块首样本 → 写环）+ `lag_ms`（环积压）+ `enc_ms`（编码均耗时）。服务端没有独立总延迟测量，
+  `tot_ms = sum_ms`，账本可读但不能当校验；端到端校验在客户端。
+  `blk_ms` 没有样本时渲染 `—`，不是 0；采集端点缓冲不可用时 `ep_ms` 同样为 `—`；未配置采集 SRC 时
+  `src_ms` 同样为 `—`，不是 0。
 
 ## 6. 测试专用与生产路径
 
@@ -547,6 +556,8 @@ C 结构里的时间量已经是 **毫秒**；槽计数（`*Slots`、`dropFrames
   的 tail/stall/adaptive 与
   `arrival_ahead_ms`）。
 - `--packet-trace` 的 `event=playout.pot` / `event=playout.pof` 行只进日志，不进快照。
+- 客户端账本的未知段 `os_src`（`engine_resampling=true` 时的系统端点 SRC 标注）只在内部快照/CLI 渲染里出现；
+  C API ledger 组固定 7 字段不变，未知段不计入 `sum_ms`/`total_ms`。
 
 ## 8. 日志点位与调试开关
 
@@ -726,7 +737,8 @@ k=v 解析。每域的主要 action 与键：
    `v4_rx_pkts`/`v6_rx_pkts` 有流量，说明该族收包路径死了。
 8. **`removed` 包含 `expired` 与 `removed_by_clear`**，不能相加。
 9. **`stale_events` 是事件归属过滤的可观测量**；非零说明 provenance 过滤拦下了东西，不是"采集丢了这么多"。
-10. **`e2e_ms` 不含网络段**，也不是采集→出声；系统端点 SRC 的延迟也不在账本里。
+10. **`e2e_ms` 不含网络段**，也不是采集→出声；系统端点 SRC 的群延迟测不到，只以未知段 `os_src_ms*=—` 标注
+    （不计入求和）。服务端采集侧 SRC 的群延迟进 `src` 段（配置了 SRC 才计入求和）。
 11. **`pktz.input_blocks`/`input_bytes` 不含 `unaligned_blocks`**：只计写入环的块，未对齐块由 `unaligned_blocks` 单独计数；不要用
     `input_bytes` 与
     `frames_emitted × 槽字节` 的差推算丢弃量。
