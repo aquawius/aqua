@@ -157,12 +157,8 @@ TEST(ServerRuntimeUdpHealthTest, DualStackDegradesAndRecoversPerFamily)
     cfg.session_timeout = 1h;
     cfg.session_reap_interval = 1h;
 
-    auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
-    ServerRuntimeTestAccess::set_capture(*runtime,
-        std::make_unique<aqua::audio::CaptureManager>(
-            std::make_unique<HealthMockCapture>(), nullptr));
-    ASSERT_TRUE(runtime->start());
-
+    // 先安装日志 logger 再启动 runtime 线程：init_logger 替换 spdlog 默认
+    // logger 不是与并发日志读取同步的，必须在任何后台线程写日志前完成。
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto log_path = std::filesystem::current_path()
         / ("aqua_udp_health_" + std::to_string(stamp) + ".log");
@@ -170,6 +166,12 @@ TEST(ServerRuntimeUdpHealthTest, DualStackDegradesAndRecoversPerFamily)
     std::filesystem::remove(log_path, cleanup_ec);
     aqua::init_logger(log_path.string());
     aqua::set_log_level(aqua::LogLevel::Info);
+
+    auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+    ServerRuntimeTestAccess::set_capture(*runtime,
+        std::make_unique<aqua::audio::CaptureManager>(
+            std::make_unique<HealthMockCapture>(), nullptr));
+    ASSERT_TRUE(runtime->start());
 
     auto& sessions = ServerRuntimeTestAccess::sessions(*runtime);
     auto& udp = ServerRuntimeTestAccess::udp(*runtime);

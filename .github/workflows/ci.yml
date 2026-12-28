@@ -17,6 +17,7 @@ on:
           - linux
           - android
           - sanitize
+          - tsan
           - all
   push:
     branches:
@@ -408,3 +409,81 @@ jobs:
 
       - name: Test (Debug)
         run: ctest --preset linux-x64-debug
+
+  linux-tsan:
+    name: Linux x64 TSan (focused concurrency)
+    # 先只随 master push 与手动 dispatch（all/tsan）运行，PR 不强制跑；
+    # 稳定后再决定是否扩大到 PR。
+    if: ${{ github.event_name != 'pull_request' && (github.event_name != 'workflow_dispatch' || inputs.target == 'all' || inputs.target == 'tsan') }}
+    runs-on: ubuntu-24.04
+    env:
+      CC: gcc-14
+      CXX: g++-14
+      VCPKG_DISABLE_METRICS: '1'
+      TSAN_OPTIONS: halt_on_error=1:second_deadlock_stack=1
+
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-14 g++-14 pkg-config ninja-build autoconf automake libtool libltdl-dev autoconf-archive \
+            libpipewire-0.3-dev libspa-0.2-dev libx11-dev libxext-dev libxft-dev libxrender-dev libxrandr-dev libxcursor-dev \
+            libxi-dev libxfixes-dev libxss-dev libxtst-dev libxkbcommon-dev libwayland-dev wayland-protocols \
+            libegl1-mesa-dev libegl-dev libgl1-mesa-dev libibus-1.0-dev libasound2-dev libpulse-dev \
+            libudev-dev libdecor-0-dev libdrm-dev libgbm-dev zip unzip
+
+      - name: Install CMake
+        uses: lukka/get-cmake@v4.5.1
+        with:
+          cmakeVersion: '4.4.5'
+          ninjaVersion: '1.13.2'
+
+      - name: Restore vcpkg binary cache
+        uses: actions/cache@v6.1.0
+        with:
+          path: ${{ github.workspace }}/.vcpkg-cache
+          key: vcpkg-linux-x64-ubuntu2404-gcc14-${{ hashFiles('vcpkg.json', 'CMakePresets.json') }}
+          restore-keys: |
+            vcpkg-linux-x64-ubuntu2404-gcc14-
+
+      - name: Bootstrap vcpkg
+        run: |
+          baseline=$(python3 -c 'import json; print(json.load(open("vcpkg.json"))["builtin-baseline"])')
+          git init "$RUNNER_TEMP/vcpkg"
+          git -C "$RUNNER_TEMP/vcpkg" remote add origin https://github.com/microsoft/vcpkg.git
+          git -C "$RUNNER_TEMP/vcpkg" fetch --depth 1 origin "$baseline"
+          git -C "$RUNNER_TEMP/vcpkg" checkout --detach FETCH_HEAD
+          "$RUNNER_TEMP/vcpkg/bootstrap-vcpkg.sh" -disableMetrics
+          mkdir -p "$GITHUB_WORKSPACE/.vcpkg-cache"
+          echo "VCPKG_ROOT=$RUNNER_TEMP/vcpkg" >> "$GITHUB_ENV"
+          echo "VCPKG_BINARY_SOURCES=clear;files,$GITHUB_WORKSPACE/.vcpkg-cache,readwrite" >> "$GITHUB_ENV"
+
+      - name: Configure and build focused targets (Debug)
+        run: |
+          cmake --preset linux-x64-debug \
+            -DVCPKG_INSTALL_OPTIONS=--clean-after-build \
+            -DVCPKG_MANIFEST_FEATURES="tests;server" \
+            -DAQUA_BUILD_APPS=OFF \
+            -DAQUA_BUILD_GUI=OFF \
+            -DCMAKE_C_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -Wno-tsan" \
+            -DCMAKE_CXX_FLAGS="-fsanitize=thread -fno-omit-frame-pointer -Wno-tsan" \
+            -DCMAKE_EXE_LINKER_FLAGS="-fsanitize=thread" \
+            -DCMAKE_SHARED_LINKER_FLAGS="-fsanitize=thread"
+          cmake --build --preset linux-x64-debug --parallel 2 --target \
+            aqua_net_tests aqua_runtime_tests aqua_capture_manager_tests \
+            aqua_playback_manager_tests aqua_playout_tests
+
+      - name: Test focused concurrency suites
+        run: |
+          set -euo pipefail
+          bin=cmake_build/linux-x64-debug/bin
+          "$bin/aqua_capture_manager_tests" --gtest_brief=1
+          "$bin/aqua_playback_manager_tests" --gtest_brief=1
+          "$bin/aqua_net_tests" --gtest_brief=1 \
+            --gtest_filter='ControlClientTest.*:SessionManagerTest.*'
+          "$bin/aqua_runtime_tests" --gtest_brief=1 \
+            --gtest_filter='ClientRuntime*:ServerRuntime*:PushGate*:ResyncQuiescence*:DeviceEventWindow*'
+          "$bin/aqua_playout_tests" --gtest_brief=1 \
+            --gtest_filter='PacketStoreConcurrencyTest.*:SourceClockTrackerTest.*:PlayoutThreadOwnershipTest.*'

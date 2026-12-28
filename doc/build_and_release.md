@@ -402,7 +402,7 @@ Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上�
 
 - 触发方式：push/PR 到 `master` 自动运行全部 job；也可手动
   `workflow_dispatch`（忽略 `doc/**`、`README*` 的变更），输入 `target` 为
-  `windows` / `linux` / `android` / `sanitize` / `all`。
+  `windows` / `linux` / `android` / `sanitize` / `tsan` / `all`。
 - Windows job（`windows-2025-vs2026`）：Debug 与 Release 各 configure → build → `ctest`； vcpkg host 依赖只装一次，第二个配置复用缓存。产物是运行时
   artifact（默认保留 7 天），不是 GitHub Release。
 - Android job：构建两种配置的 native 库（`build_android.ps1 -CleanVcpkg`），再
@@ -412,6 +412,8 @@ Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上�
   CI 环境通常没有 PipeWire 会话，`aqua_pipewire_tests` 中的真实会话用例会 SKIP。Android job 不跑 ctest。
 - Linux sanitize job 用 `-fsanitize=address,undefined` 构建 Debug 并运行全量 `ctest`；当前关闭 LeakSanitizer
   （第三方/平台退出期资源噪声），聚焦 UAF/OOB/UB。
+- Linux TSan job 用 `-fsanitize=thread` 只构建并运行并发重点目标（net/control、runtime、capture/playback manager、
+  playout 并发子集）；当前只在 `master` push 或手动 `tsan`/`all` 时运行，PR 暂不强制。
 - Windows preset 为运行时产物设置配置专用目录，CI 与本地都输出到对应构建树的 `bin/`；CI 另用
   `-DVCPKG_APPLOCAL_DEPS=ON` 将运行时依赖 DLL 放在 exe 旁边。
 - CI 的 `cmake --build --preset ... --parallel` 与 `ctest --preset ...` 和本地 preset 命令一致；差异只在生成器版本、缓存与输出目录覆盖。

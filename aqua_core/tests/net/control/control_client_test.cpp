@@ -538,9 +538,6 @@ TEST(ControlClientTest, ExternalStopWaitsForActiveKeepaliveHandler)
 
 TEST(ControlClientTest, ThrowingSystemErrorHandlerIsNormalizedAndCannotEscapeWorkerThread)
 {
-    Fixture fixture;
-    ASSERT_TRUE(fixture.start());
-
 #ifdef _WIN32
     const std::system_error error(WSAEADDRINUSE, std::system_category(), "ignored narrow message");
 #else
@@ -548,24 +545,31 @@ TEST(ControlClientTest, ThrowingSystemErrorHandlerIsNormalizedAndCannotEscapeWor
         std::make_error_code(std::errc::address_in_use), "ignored narrow message");
 #endif
     const auto expected = aqua::format_exception_message(error);
+    // CapturedLog 必须在 Fixture 之前构造、之后析构：spdlog 的
+    // set_default_logger 与并发日志读取不安全，换成捕获 logger 时不能有
+    // server 线程仍在写日志。
     CapturedLog log;
     {
-        net::ControlClient client;
-        ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
-        const auto result = client.connect("client-probe", 0);
-        ASSERT_TRUE(result.has_value());
-        ASSERT_TRUE(client.disconnect(result->session_id));
+        Fixture fixture;
+        ASSERT_TRUE(fixture.start());
+        {
+            net::ControlClient client;
+            ASSERT_TRUE(client.connect_to_server("127.0.0.1", fixture.server->bound_port()).has_value());
+            const auto result = client.connect("client-probe", 0);
+            ASSERT_TRUE(result.has_value());
+            ASSERT_TRUE(client.disconnect(result->session_id));
 
-        auto promise = std::make_shared<std::promise<void>>();
-        auto future = promise->get_future();
-        client.start_keepalive(result->session_id, std::chrono::milliseconds { 20 },
-            [promise, error](net::ControlClient::KeepaliveStatus) mutable {
-                promise->set_value();
-                throw error;
-            });
+            auto promise = std::make_shared<std::promise<void>>();
+            auto future = promise->get_future();
+            client.start_keepalive(result->session_id, std::chrono::milliseconds { 20 },
+                [promise, error](net::ControlClient::KeepaliveStatus) mutable {
+                    promise->set_value();
+                    throw error;
+                });
 
-        ASSERT_EQ(future.wait_for(std::chrono::seconds { 3 }), std::future_status::ready);
-        // 离开作用域后 jthread 成员析构会 join；此时读取捕获流才没有数据竞争。
+            ASSERT_EQ(future.wait_for(std::chrono::seconds { 3 }), std::future_status::ready);
+            // 离开作用域后 jthread 成员析构会 join；此时读取捕获流才没有数据竞争。
+        }
     }
 
     const auto output = log.str();
