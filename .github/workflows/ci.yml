@@ -62,7 +62,7 @@ jobs:
             libudev-dev libdecor-0-dev libdrm-dev libgbm-dev zip unzip
 
       - name: Install CMake
-        uses: lukka/get-cmake@v4.5.1
+        uses: lukka/get-cmake@v4.5.2
         with:
           cmakeVersion: '4.4.5'
           ninjaVersion: '1.13.2'
@@ -372,7 +372,7 @@ jobs:
             libudev-dev libdecor-0-dev libdrm-dev libgbm-dev zip unzip
 
       - name: Install CMake
-        uses: lukka/get-cmake@v4.5.1
+        uses: lukka/get-cmake@v4.5.2
         with:
           cmakeVersion: '4.4.5'
           ninjaVersion: '1.13.2'
@@ -435,7 +435,7 @@ jobs:
             libudev-dev libdecor-0-dev libdrm-dev libgbm-dev zip unzip
 
       - name: Install CMake
-        uses: lukka/get-cmake@v4.5.1
+        uses: lukka/get-cmake@v4.5.2
         with:
           cmakeVersion: '4.4.5'
           ninjaVersion: '1.13.2'
