@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: "要构建的平台（每个平台同时产出 Debug 和 Release）"
+        description: "Platform to build (each platform builds both Debug and Release)"
         type: choice
         required: true
         default: windows
