@@ -1,6 +1,8 @@
 name: Release
 
 # 推送 v* tag（例如 v0.5.0）自动发版；也可以手动指定一个已存在的 tag 重跑。
+# 手动 dispatch 可选 dry_run=true：不要求 tag，跳过 tag 校验与 GitHub Release
+# 发布，只执行三平台构建、测试、打包并上传 Actions artifact。
 # 构建前验证 checked-out HEAD 与 tag commit 一致，并校验 CMake/vcpkg/tag 三方版本。
 # 正式 Android 资产必须使用 release 签名；缺失签名 secrets 时失败，不发布 debug-signed 回退。
 on:
@@ -9,9 +11,14 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing tag to build and publish (e.g. v0.5.0)"
-        required: true
+        description: "Existing tag to build and publish (required unless dry_run)"
+        required: false
         type: string
+      dry_run:
+        description: "Build/test/package artifacts only; skip tag verification and GitHub Release"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -22,6 +29,7 @@ concurrency:
 
 env:
   RELEASE_TAG: ${{ github.event.inputs.tag || github.ref_name }}
+  DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
 
 jobs:
   windows:
@@ -41,8 +49,12 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify release tag commit
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
         shell: pwsh
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_TAG)) {
+            throw 'Release tag is required unless dry_run=true.'
+          }
           git fetch --no-tags --depth=1 origin "+refs/tags/${env:RELEASE_TAG}:refs/tags/${env:RELEASE_TAG}"
           if ($LASTEXITCODE -ne 0) {
             throw "Unable to fetch release tag '$env:RELEASE_TAG'."
@@ -59,7 +71,8 @@ jobs:
             throw "Checked-out HEAD '$headCommit' does not match release tag '$env:RELEASE_TAG' ('$tagCommit'). For workflow_dispatch, select the tagged commit as the workflow ref."
           }
 
-      # 保证 tag、CMakeLists.txt 的 AQUA_VERSION 与 vcpkg.json.version 一致，避免版本号对不上。
+      # 保证 CMakeLists.txt 的 AQUA_VERSION 与 vcpkg.json.version 一致；
+      # 非 dry_run 时还要求 tag == v$version，避免发布目录名与二进制版本对不上。
       - name: Read and verify version
         id: version
         shell: pwsh
@@ -74,8 +87,12 @@ jobs:
           if ($vcpkgVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
             throw "vcpkg.json version '$vcpkgVersion' is not pure x.y.z."
           }
-          if ($env:RELEASE_TAG -ne "v$version" -or $vcpkgVersion -ne $version) {
-            throw "Tag '$env:RELEASE_TAG', AQUA_VERSION 'v$version', and vcpkg.json version 'v$vcpkgVersion' must all match."
+          if ($vcpkgVersion -ne $version) {
+            throw "AQUA_VERSION '$version' and vcpkg.json version '$vcpkgVersion' must match."
+          }
+          $dryRun = $env:DRY_RUN -ieq 'true'
+          if (-not $dryRun -and $env:RELEASE_TAG -ne "v$version") {
+            throw "Tag '$env:RELEASE_TAG' and AQUA_VERSION 'v$version' must match."
           }
           "version=$version" >> $env:GITHUB_OUTPUT
 
@@ -182,7 +199,12 @@ jobs:
           ref: ${{ github.sha }}
 
       - name: Verify release tag commit
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
         run: |
+          if [ -z "${RELEASE_TAG:-}" ]; then
+            echo "Release tag is required unless dry_run=true."
+            exit 1
+          fi
           git fetch --no-tags --depth=1 origin "+refs/tags/${RELEASE_TAG}:refs/tags/${RELEASE_TAG}"
           tag_commit=$(git rev-parse "refs/tags/${RELEASE_TAG}^{commit}")
           head_commit=$(git rev-parse HEAD)
@@ -204,8 +226,13 @@ jobs:
             echo "vcpkg.json version '$vcpkg_version' is not pure x.y.z."
             exit 1
           fi
-          if [ "$RELEASE_TAG" != "v$version" ] || [ "$vcpkg_version" != "$version" ]; then
-            echo "Tag '$RELEASE_TAG', AQUA_VERSION 'v$version', and vcpkg.json version 'v$vcpkg_version' must all match."
+          if [ "$vcpkg_version" != "$version" ]; then
+            echo "AQUA_VERSION '$version' and vcpkg.json version '$vcpkg_version' must match."
+            exit 1
+          fi
+          dry_run=$(printf '%s' "${DRY_RUN:-false}" | tr '[:upper:]' '[:lower:]')
+          if [ "$dry_run" != "true" ] && [ "$RELEASE_TAG" != "v$version" ]; then
+            echo "Tag '$RELEASE_TAG' and AQUA_VERSION 'v$version' must match."
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"
@@ -307,8 +334,12 @@ jobs:
           Write-Host "Using NDK: $ndk"
 
       - name: Verify release tag commit
+        if: ${{ github.event_name == 'push' || !inputs.dry_run }}
         shell: pwsh
         run: |
+          if ([string]::IsNullOrWhiteSpace($env:RELEASE_TAG)) {
+            throw 'Release tag is required unless dry_run=true.'
+          }
           git fetch --no-tags --depth=1 origin "+refs/tags/${env:RELEASE_TAG}:refs/tags/${env:RELEASE_TAG}"
           if ($LASTEXITCODE -ne 0) {
             throw "Unable to fetch release tag '$env:RELEASE_TAG'."
@@ -339,8 +370,12 @@ jobs:
           if ($vcpkgVersion -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') {
             throw "vcpkg.json version '$vcpkgVersion' is not pure x.y.z."
           }
-          if ($env:RELEASE_TAG -ne "v$version" -or $vcpkgVersion -ne $version) {
-            throw "Tag '$env:RELEASE_TAG', AQUA_VERSION 'v$version', and vcpkg.json version 'v$vcpkgVersion' must all match."
+          if ($vcpkgVersion -ne $version) {
+            throw "AQUA_VERSION '$version' and vcpkg.json version '$vcpkgVersion' must match."
+          }
+          $dryRun = $env:DRY_RUN -ieq 'true'
+          if (-not $dryRun -and $env:RELEASE_TAG -ne "v$version") {
+            throw "Tag '$env:RELEASE_TAG' and AQUA_VERSION 'v$version' must match."
           }
           "version=$version" >> $env:GITHUB_OUTPUT
 
@@ -554,6 +589,7 @@ jobs:
 
   publish:
     name: Publish GitHub Release
+    if: ${{ github.event_name == 'push' || !inputs.dry_run }}
     needs: [ windows, linux, android ]
     runs-on: ubuntu-latest
     permissions:

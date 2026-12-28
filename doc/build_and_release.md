@@ -420,10 +420,13 @@ Android preset 关闭测试与 apps，且没有 ctest test preset；Android 上�
 
 ### 7.2 Release（`.github/workflows/release.yml`）
 
-- 触发：push 形如 `v*` 的 tag，或手动 dispatch 一个 **已存在**的 tag。
+- 触发：push 形如 `v*` 的 tag，或手动 dispatch 一个 **已存在**的 tag。手动 dispatch
+  还支持 `dry_run=true`：不要求 `tag`，跳过 tag 校验与 `publish` job，仅执行三平台构建、测试、打包并上传
+  Actions artifact；无需创建临时 tag 也能验证整条打包链。
 - 版本校验：从 `CMakeLists.txt` 正则读 `AQUA_VERSION`，同时读取并校验 `vcpkg.json`
-  的 `version`；要求三者都是纯 `x.y.z`，且 `RELEASE_TAG == v$AQUA_VERSION ==
-  v$vcpkg.version`。不一致直接失败，避免发布目录名与二进制版本对不上。
+  的 `version`；要求二者都是纯 `x.y.z` 且相等；非 dry-run 时还要求
+  `RELEASE_TAG == v$AQUA_VERSION == v$vcpkg.version`。不一致直接失败，避免发布目录名与二进制版本对不上。
+  dry-run 仍保留正式 Android 签名 secret 要求，不会退回 debug 签名。
 - Windows job：Release configure/build/test；在打包目录内对两个 CLI 冒烟执行
   `--version` / `--help` / `--list-devices`，再生成
   `aqua-<version>-windows-x64.zip`（四个 exe、运行时 DLL、LICENSE 与两份 README）。
