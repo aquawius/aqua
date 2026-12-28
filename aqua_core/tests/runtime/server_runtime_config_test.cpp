@@ -1,14 +1,17 @@
 #include "aqua/audio/devices/audio_device_manager.h"
+#include "aqua/audio/audio_block.h"
 #include "aqua/audio/capture/audio_capture.h"
 #include "aqua/audio/capture/capture_manager.h"
 #include "aqua/audio/duration.h"
 #include "aqua/runtime/server_runtime.h"
 #include "aqua/net/control/control_protocol.h"
 #include "support/io_thread.h"
+#include "support/allocation_guard.h"
 #include "support/runtime_test_access.h"
 
 #include <asio.hpp>
 #include <gtest/gtest.h>
+#include <spdlog/spdlog.h>
 
 #include <array>
 #include <atomic>
@@ -737,8 +740,7 @@ TEST(ServerRuntimeConfigTest, RejectsStartWhenBothPinnedBindsFail)
 }
 
 void exercise_delayed_capture_error(bool report_pending_error)
-{
-    asio::io_context io;
+{    asio::io_context io;
     aqua::test::IoThread io_thread(io);
     auto cfg = make_injected_runtime_config();
     ASSERT_NE(cfg.tcp_port, 0u);
@@ -1000,5 +1002,42 @@ TEST(ServerRuntimeErrorChannelTest, StartErrorAndPollVerdictAreQueryable)
     EXPECT_EQ(runtime->last_terminal_reason(),
         aqua::runtime::ServerRuntime::TerminalReason::CaptureEventError);
     EXPECT_NE(std::string(runtime->last_terminal_error()).size(), 0u);
+    runtime->stop();
+}
+
+// RT 零分配守卫：服务端采集回调路径不得在 RT 线程做堆分配。
+// Debug presets 打开 RT 调试日志（设计上允许破坏 RT 契约），测量期间临时关闭
+// 默认 logger，验证正常路径本身的零分配。
+TEST(ServerRuntimeRtGuardTest, OnCaptureBlockDoesNotAllocate)
+{
+    asio::io_context io;
+    aqua::test::IoThread io_thread(io);
+    auto cfg = make_injected_runtime_config();
+    auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
+    MockCapture* mock = nullptr;
+    ServerRuntimeTestAccess::set_capture(*runtime, make_mock_capture_manager(mock));
+    ASSERT_TRUE(runtime->start());
+
+    // S16 mono 48k / 480 帧（10ms）：与 make_injected_runtime_config 几何一致。
+    std::vector<std::byte> pcm(480 * 2, std::byte { 0x11 });
+    const aqua::audio::AudioBlock block {
+        .data = std::span<const std::byte>(pcm),
+        .qpc_ns = 0,
+        .frames = 480,
+    };
+
+    auto* logger = spdlog::default_logger_raw();
+    const auto previous_level = logger ? logger->level() : spdlog::level::info;
+    if (logger) {
+        logger->set_level(spdlog::level::off);
+    }
+    aqua::test::ScopedAllocationCounter counter;
+    ServerRuntimeTestAccess::on_capture_block(*runtime, block);
+    const auto allocations = counter.stop();
+    if (logger) {
+        logger->set_level(previous_level);
+    }
+    EXPECT_EQ(allocations, 0u) << "on_capture_block 在 RT 线程发生了堆分配";
+
     runtime->stop();
 }

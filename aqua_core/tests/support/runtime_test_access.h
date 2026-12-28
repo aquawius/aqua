@@ -116,6 +116,12 @@ public:
         runtime.record_resample_progress(input, input_frame_bytes, progress);
     }
 
+    static void on_capture_block(ServerRuntime& runtime,
+        const audio::AudioBlock& block) noexcept
+    {
+        runtime.on_capture_block(block);
+    }
+
     // 注入采集 SRC（诊断账本 src 段）：与 start_impl() 一致地同步写入群延迟。
     static void set_resampler(ServerRuntime& runtime,
         std::unique_ptr<audio::SampleRateConverter> resampler) noexcept

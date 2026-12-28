@@ -35,6 +35,8 @@ set(AQUA_RUNTIME_TEST_SOURCES
         runtime_public_api_test.cpp
         packet_geometry_test.cpp
         runtime_state_test.cpp
+        rt_allocation_guard_test.cpp
+        ../support/allocation_guard.cpp
 )
 
 add_executable(aqua_runtime_tests ${AQUA_RUNTIME_TEST_SOURCES})
