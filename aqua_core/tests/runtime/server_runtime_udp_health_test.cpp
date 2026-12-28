@@ -6,6 +6,7 @@
 
 #include <asio.hpp>
 #include <gtest/gtest.h>
+#include <spdlog/spdlog.h>
 
 #include <chrono>
 #include <atomic>
@@ -18,12 +19,51 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace {
 
 using namespace std::chrono_literals;
 using aqua::net::IpFamily;
 using aqua::runtime::ServerRuntimeTestAccess;
+
+// 捕获 UDP 健康日志到临时文件，析构时恢复 logger 并删除文件。
+// 不能只调用 shutdown_logger()：它只 flush，不会释放文件 sink；后续用例会
+// 继续写入同一文件，Windows 上也会因文件仍打开而删除失败。
+class ScopedHealthLog final {
+public:
+    explicit ScopedHealthLog(std::filesystem::path path)
+        : path_(std::move(path))
+        , previous_(spdlog::default_logger())
+    {
+        std::error_code ec;
+        std::filesystem::remove(path_, ec);
+        aqua::init_logger(path_.string());
+        aqua::set_log_level(aqua::LogLevel::Info);
+    }
+
+    ~ScopedHealthLog()
+    {
+        aqua::shutdown_logger();
+        // spdlog 会把 "aqua_core" logger 缓存在 registry 的 loggers_ map 里；
+        // 只恢复 default_logger 不会释放文件 sink（Windows 上文件仍打开、删不掉）。
+        spdlog::drop("aqua_core");
+        if (previous_) {
+            spdlog::set_default_logger(previous_);
+        }
+        std::error_code ec;
+        std::filesystem::remove(path_, ec);
+    }
+
+    ScopedHealthLog(const ScopedHealthLog&) = delete;
+    ScopedHealthLog& operator=(const ScopedHealthLog&) = delete;
+
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+
+private:
+    std::filesystem::path path_;
+    std::shared_ptr<spdlog::logger> previous_;
+};
 
 class HealthMockCapture final : public aqua::audio::AudioCapture {
 public:
@@ -162,10 +202,7 @@ TEST(ServerRuntimeUdpHealthTest, DualStackDegradesAndRecoversPerFamily)
     const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
     const auto log_path = std::filesystem::current_path()
         / ("aqua_udp_health_" + std::to_string(stamp) + ".log");
-    std::error_code cleanup_ec;
-    std::filesystem::remove(log_path, cleanup_ec);
-    aqua::init_logger(log_path.string());
-    aqua::set_log_level(aqua::LogLevel::Info);
+    ScopedHealthLog log_file(log_path);
 
     auto runtime = std::make_shared<aqua::runtime::ServerRuntime>(io, cfg);
     ServerRuntimeTestAccess::set_capture(*runtime,
@@ -212,11 +249,10 @@ TEST(ServerRuntimeUdpHealthTest, DualStackDegradesAndRecoversPerFamily)
 
     runtime->stop();
     aqua::shutdown_logger();
-    std::ifstream input(log_path, std::ios::binary);
+    std::ifstream input(log_file.path(), std::ios::binary);
     const std::string content((std::istreambuf_iterator<char>(input)),
         std::istreambuf_iterator<char>());
     input.close();
-    std::filesystem::remove(log_path, cleanup_ec);
 
     EXPECT_NE(content.find("event=server.udp_health state=degraded family=v6"),
         std::string::npos);
